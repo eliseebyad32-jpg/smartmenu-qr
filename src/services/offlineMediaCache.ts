@@ -1,5 +1,6 @@
 import { resolvePreferredImageUrl } from '../components/CulinaryImage';
 import { MenuItem, Restaurant } from '../types/menu';
+import { isTiptopLoungeTheme, TIPTOP_DEFAULT_HERO_IMAGE } from '../utils/restaurantTheme';
 
 const LOCAL_IMAGES_CACHE = 'smartmenu-local-images-v1';
 const LOCAL_UPLOADS_CACHE = 'smartmenu-local-uploads-v1';
@@ -55,6 +56,20 @@ export function getLastConsultedRestaurant(): ConsultedMenuMeta | null {
     return Array.isArray(list) && list.length > 0 ? list[0] : null;
   } catch {
     return null;
+  }
+}
+
+export function removeConsultedRestaurant(restaurantId: string): void {
+  if (typeof window === 'undefined' || !restaurantId) return;
+  try {
+    const raw = window.localStorage.getItem(CONSULTED_SLUGS_KEY);
+    if (!raw) return;
+    const list = JSON.parse(raw) as ConsultedMenuMeta[];
+    if (!Array.isArray(list)) return;
+    const filtered = list.filter((entry) => entry.restaurantId !== restaurantId);
+    window.localStorage.setItem(CONSULTED_SLUGS_KEY, JSON.stringify(filtered));
+  } catch {
+    // Ignore storage errors
   }
 }
 
@@ -134,17 +149,19 @@ export function scheduleRestaurantMediaCaching(
 
   const scopedItems = items.filter((item) => item.restaurantId === restaurant.id);
   const imageDigest = scopedItems.map((item) => `${item.id}:${item.image}`).join('|');
-  const signature = `${restaurant.id}:${restaurant.updatedAt ?? ''}:${restaurant.heroImage}:${restaurant.logoUrl ?? ''}:${imageDigest}`;
+  const effectiveHeroImage =
+    restaurant.heroImage || (isTiptopLoungeTheme(restaurant) ? TIPTOP_DEFAULT_HERO_IMAGE : '');
+  const signature = `${restaurant.id}:${restaurant.updatedAt ?? ''}:${effectiveHeroImage}:${restaurant.logoUrl ?? ''}:${imageDigest}`;
   if (activePrefetches.has(signature)) return;
   activePrefetches.add(signature);
 
   const priorityUrls = new Set<string>();
   const secondaryUrls = new Set<string>();
 
-  if (restaurant.heroImage) {
-    priorityUrls.add(resolvePreferredImageUrl(restaurant.heroImage, 'hero'));
-    priorityUrls.add(resolvePreferredImageUrl(restaurant.heroImage, 'thumb'));
-    priorityUrls.add(restaurant.heroImage);
+  if (effectiveHeroImage) {
+    priorityUrls.add(resolvePreferredImageUrl(effectiveHeroImage, 'hero'));
+    priorityUrls.add(resolvePreferredImageUrl(effectiveHeroImage, 'thumb'));
+    priorityUrls.add(effectiveHeroImage);
   }
   if (restaurant.logoUrl) {
     priorityUrls.add(restaurant.logoUrl);

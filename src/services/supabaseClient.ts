@@ -32,6 +32,11 @@ export function getSupabaseProjectHost(): string | null {
   }
 }
 
+export function getSupabasePublicConfig(): { url: string; anonKey: string } | null {
+  if (!isSupabaseConfigured() || !supabaseUrl || !supabaseAnonKey) return null;
+  return { url: supabaseUrl, anonKey: supabaseAnonKey };
+}
+
 const SUPABASE_FETCH_TIMEOUT_MS = 9000;
 
 function fetchSupabaseWithTimeout(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {

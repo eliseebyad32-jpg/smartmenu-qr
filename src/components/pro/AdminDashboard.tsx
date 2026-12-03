@@ -26,7 +26,7 @@ import {
   uploadAssetToSupabaseStorage,
 } from '../../services/supabaseData';
 import { uploadAssetToLocalServer } from '../../services/syncService';
-import { MenuItem, PlatformUser, Restaurant } from '../../types/menu';
+import { Category, MenuItem, PlatformUser, Restaurant } from '../../types/menu';
 import { isSafeRasterDataUrl, readAndOptimizeImageBlob } from '../../utils/imageUpload';
 
 const COLOR_SWATCHES = ['#DC2626', '#EA580C', '#E11D48', '#D97706', '#059669', '#2563EB'];
@@ -50,6 +50,31 @@ function generateTemporaryPassword(length = 10): string {
 
 const NEW_RESTAURANT_OPTION = '__NEW__';
 
+function isValidEmailAddress(value: string): boolean {
+  return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(value.trim());
+}
+
+function deriveOwnerUsername(rawUsername: string, email: string, fallbackLabel: string): string {
+  const cleaned = rawUsername
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+  if (cleaned.length >= 2) return cleaned.slice(0, 50);
+
+  const emailLocal = (email.split('@')[0] || '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+  if (emailLocal.length >= 2) return emailLocal.slice(0, 50);
+
+  const fallback = fallbackLabel
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]+/g, '-')
+    .replace(/(^-|-$)/g, '');
+  return (fallback.length >= 2 ? fallback : 'owner').slice(0, 50);
+}
+
 interface CreatedCredentialsSummary {
   ownerName: string;
   restaurantName: string;
@@ -61,6 +86,7 @@ interface CreatedCredentialsSummary {
 
 interface AdminDashboardProps {
   restaurants: Restaurant[];
+  categories?: Category[];
   menuItems: MenuItem[];
   users: PlatformUser[];
   onAddRestaurant: (payload: {
@@ -101,6 +127,7 @@ interface AdminDashboardProps {
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   restaurants,
+  categories = [],
   menuItems,
   users,
   onAddRestaurant,
@@ -118,11 +145,14 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 }) => {
   const { t, formatFC, pick } = useLanguage();
   const { showToast } = useToast();
+  const supabaseConfigured = isSupabaseConfigured();
+  const minPassLength = supabaseConfigured ? 6 : 4;
 
   const [tab, setTab] = useState<'restaurants' | 'accounts'>('restaurants');
   const [showAddRest, setShowAddRest] = useState(false);
   const [editingRest, setEditingRest] = useState<Restaurant | null>(null);
   const [pendingDeleteRest, setPendingDeleteRest] = useState<Restaurant | null>(null);
+  const [deleteRestBusy, setDeleteRestBusy] = useState(false);
   const [uploadingLogo, setUploadingLogo] = useState(false);
 
   // Add Restaurant form state
@@ -147,6 +177,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   );
   const [newOwnerRestName, setNewOwnerRestName] = useState('');
   const [newOwnerRestCity, setNewOwnerRestCity] = useState('Lubumbashi');
+  const [createOwnerBusy, setCreateOwnerBusy] = useState(false);
+  const [createRestBusy, setCreateRestBusy] = useState(false);
 
   // Inline edit owner profile state
   const [editingUserId, setEditingUserId] = useState<string | null>(null);
@@ -170,14 +202,15 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const accountsSectionRef = useRef<HTMLDivElement | null>(null);
 
   useEffect(() => {
+    if (restaurants.length === 0) return;
     if (
-      newOwnerRestId !== NEW_RESTAURANT_OPTION &&
-      restaurants.length > 0 &&
-      !restaurants.some((r) => r.id === newOwnerRestId)
+      (newOwnerRestId !== NEW_RESTAURANT_OPTION &&
+        !restaurants.some((r) => r.id === newOwnerRestId)) ||
+      (!showAddOwner && newOwnerRestId === NEW_RESTAURANT_OPTION && !newOwnerRestName)
     ) {
       setNewOwnerRestId(restaurants[0].id);
     }
-  }, [restaurants, newOwnerRestId]);
+  }, [restaurants, newOwnerRestId, showAddOwner, newOwnerRestName]);
 
   const openAccountsTab = (scrollIntoView = false) => {
     setTab('accounts');
@@ -200,8 +233,31 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ? Math.round(menuItems.reduce((sum, i) => sum + i.priceFC, 0) / menuItems.length)
       : 0;
 
+  const getAvailableOwnerUsername = (rest: Restaurant): string => {
+    const rawBase = (rest.slug || rest.id || 'restaurant')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]+/g, '-')
+      .replace(/(^-|-$)/g, '');
+    const base = rawBase.length >= 2 ? rawBase.slice(0, 44) : 'restaurant';
+    const taken = new Set(
+      users
+        .flatMap((u) => [u.username, u.email])
+        .filter((val): val is string => Boolean(val))
+        .map((val) => val.trim().toLowerCase())
+    );
+    if (!taken.has(base)) {
+      return base;
+    }
+    let suffix = 2;
+    while (taken.has(`${base}-${suffix}`)) {
+      suffix += 1;
+    }
+    return `${base}-${suffix}`;
+  };
+
   const startCreateOwnerForRestaurant = (rest: Restaurant) => {
-    const suggestedSlug = rest.slug || rest.id || 'restaurant';
+    const suggestedSlug = getAvailableOwnerUsername(rest);
     setTab('accounts');
     setShowAddOwner(true);
     setNewOwnerRestId(rest.id);
@@ -216,52 +272,69 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleCreateRest = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!rName.trim() || !rCity.trim() || oUsername.trim().length < 2 || oPass.length < 4) {
-      showToast(t.toast.validationError, 'error');
-      return;
-    }
+    if (createRestBusy) return;
     const createdRestName = rName.trim();
     const createdOwnerName = oName.trim() || `Gérant ${createdRestName}`;
-    const createdEmail = oEmail.trim();
-    const createdUsername = oUsername.trim().toLowerCase();
+    const createdEmail = oEmail.trim().toLowerCase();
     const createdPassword = oPass;
 
-    if (createdEmail && !createdEmail.includes('@')) {
+    if (!createdRestName || !rCity.trim()) {
+      showToast(t.toast.validationError, 'error');
+      return;
+    }
+    if ((supabaseConfigured && !isValidEmailAddress(createdEmail)) || (createdEmail && !isValidEmailAddress(createdEmail))) {
+      showToast(t.pro.emailRequiredForAuth, 'error');
+      return;
+    }
+    if (createdPassword.length < minPassLength) {
+      showToast(supabaseConfigured ? t.auth.passwordTooShortAuth : t.auth.passwordTooShort, 'error');
+      return;
+    }
+
+    const createdUsername = oUsername.trim()
+      ? oUsername.trim().toLowerCase()
+      : deriveOwnerUsername('', createdEmail, createdRestName);
+    if (createdUsername.length < 2) {
       showToast(t.toast.validationError, 'error');
       return;
     }
 
-    const ok = await onAddRestaurant({
-      name: createdRestName,
-      city: rCity.trim(),
-      phone: rPhone.trim() || '+243 990 000 000',
-      addressFr: rAddrFr.trim() || `${rCity.trim()}, RDC`,
-      addressEn: rAddrEn.trim() || `${rCity.trim()}, DRC`,
-      ownerName: createdOwnerName,
-      ownerEmail: createdEmail || undefined,
-      ownerUsername: createdUsername,
-      ownerPassword: createdPassword,
-    });
-    if (ok === false) return;
-    setRName('');
-    setRCity('');
-    setRAddrFr('');
-    setRAddrEn('');
-    setOName('');
-    setOEmail('');
-    setOUsername('');
-    setOPass('');
-    setShowAddRest(false);
-    setCopiedCreds(false);
-    setCredentialsSummary({
-      ownerName: createdOwnerName,
-      restaurantName: createdRestName,
-      email: createdEmail,
-      username: createdUsername,
-      password: createdPassword,
-      isActive: true,
-    });
-    showToast(t.toast.restaurantAdded);
+    setCreateRestBusy(true);
+    try {
+      const ok = await onAddRestaurant({
+        name: createdRestName,
+        city: rCity.trim(),
+        phone: rPhone.trim() || '+243 990 000 000',
+        addressFr: rAddrFr.trim() || `${rCity.trim()}, RDC`,
+        addressEn: rAddrEn.trim() || `${rCity.trim()}, DRC`,
+        ownerName: createdOwnerName,
+        ownerEmail: createdEmail || undefined,
+        ownerUsername: createdUsername,
+        ownerPassword: createdPassword,
+      });
+      if (ok === false) return;
+      setRName('');
+      setRCity('');
+      setRAddrFr('');
+      setRAddrEn('');
+      setOName('');
+      setOEmail('');
+      setOUsername('');
+      setOPass('');
+      setShowAddRest(false);
+      setCopiedCreds(false);
+      setCredentialsSummary({
+        ownerName: createdOwnerName,
+        restaurantName: createdRestName,
+        email: createdEmail,
+        username: createdUsername,
+        password: createdPassword,
+        isActive: true,
+      });
+      showToast(t.toast.restaurantAdded);
+    } finally {
+      setCreateRestBusy(false);
+    }
   };
 
   const handleSaveRestEdit = (e: React.FormEvent) => {
@@ -325,35 +398,55 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   };
 
   const handleConfirmDeleteRestaurant = async () => {
-    if (!pendingDeleteRest) return;
-    const ok = await onDeleteRestaurant(pendingDeleteRest.id);
-    if (ok !== false) {
-      if (editingRest?.id === pendingDeleteRest.id) {
-        setEditingRest(null);
+    if (!pendingDeleteRest || deleteRestBusy) return;
+    setDeleteRestBusy(true);
+    try {
+      const ok = await onDeleteRestaurant(pendingDeleteRest.id);
+      if (ok !== false) {
+        if (editingRest?.id === pendingDeleteRest.id) {
+          setEditingRest(null);
+        }
+        setPendingDeleteRest(null);
+        showToast(t.toast.restaurantDeleted);
       }
-      showToast(t.toast.restaurantDeleted);
+    } finally {
+      setDeleteRestBusy(false);
     }
-    setPendingDeleteRest(null);
   };
 
   const handleCreateOwner = async (e: React.FormEvent) => {
     e.preventDefault();
+    if (createOwnerBusy) return;
     const isCreatingNewVenue = newOwnerRestId === NEW_RESTAURANT_OPTION;
     const trimmedRestName = newOwnerRestName.trim();
     const trimmedRestCity = newOwnerRestCity.trim() || 'Lubumbashi';
     const createdOwnerName = newOwnerName.trim();
-    const createdEmail = newOwnerEmail.trim();
-    const createdUsername = newOwnerUsername.trim().toLowerCase();
+    const createdEmail = newOwnerEmail.trim().toLowerCase();
     const createdPassword = newOwnerPass;
 
     if (
       !createdOwnerName ||
-      createdUsername.length < 2 ||
-      createdPassword.length < 4 ||
       (!isCreatingNewVenue && !newOwnerRestId) ||
-      (isCreatingNewVenue && !trimmedRestName) ||
-      (createdEmail && !createdEmail.includes('@'))
+      (isCreatingNewVenue && !trimmedRestName)
     ) {
+      showToast(t.toast.validationError, 'error');
+      return;
+    }
+
+    if ((supabaseConfigured && !isValidEmailAddress(createdEmail)) || (createdEmail && !isValidEmailAddress(createdEmail))) {
+      showToast(t.pro.emailRequiredForAuth, 'error');
+      return;
+    }
+
+    if (createdPassword.length < minPassLength) {
+      showToast(supabaseConfigured ? t.auth.passwordTooShortAuth : t.auth.passwordTooShort, 'error');
+      return;
+    }
+
+    const createdUsername = newOwnerUsername.trim()
+      ? newOwnerUsername.trim().toLowerCase()
+      : deriveOwnerUsername('', createdEmail, createdOwnerName);
+    if (createdUsername.length < 2) {
       showToast(t.toast.validationError, 'error');
       return;
     }
@@ -362,43 +455,51 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       ? trimmedRestName
       : restaurants.find((r) => r.id === newOwnerRestId)?.name || newOwnerRestId;
 
-    const ok = isCreatingNewVenue
-      ? await onAddRestaurant({
-          name: trimmedRestName,
-          city: trimmedRestCity,
-          phone: '+243 990 000 000',
-          addressFr: `${trimmedRestCity}, RDC`,
-          addressEn: `${trimmedRestCity}, DRC`,
-          ownerName: createdOwnerName,
-          ownerEmail: createdEmail || undefined,
-          ownerUsername: createdUsername,
-          ownerPassword: createdPassword,
-        })
-      : await onCreateOwnerAccount({
-          name: createdOwnerName,
-          email: createdEmail || undefined,
-          username: createdUsername,
-          password: createdPassword,
-          restaurantId: newOwnerRestId,
-        });
-    if (ok === false) return;
-    setNewOwnerName('');
-    setNewOwnerEmail('');
-    setNewOwnerUsername('');
-    setNewOwnerPass('');
-    setNewOwnerRestName('');
-    setNewOwnerRestCity('Lubumbashi');
-    setShowAddOwner(false);
-    setCopiedCreds(false);
-    setCredentialsSummary({
-      ownerName: createdOwnerName,
-      restaurantName: assignedRestName,
-      email: createdEmail,
-      username: createdUsername,
-      password: createdPassword,
-      isActive: true,
-    });
-    showToast(t.toast.accountCreated);
+    setCreateOwnerBusy(true);
+    try {
+      const ok = isCreatingNewVenue
+        ? await onAddRestaurant({
+            name: trimmedRestName,
+            city: trimmedRestCity,
+            phone: '+243 990 000 000',
+            addressFr: `${trimmedRestCity}, RDC`,
+            addressEn: `${trimmedRestCity}, DRC`,
+            ownerName: createdOwnerName,
+            ownerEmail: createdEmail || undefined,
+            ownerUsername: createdUsername,
+            ownerPassword: createdPassword,
+          })
+        : await onCreateOwnerAccount({
+            name: createdOwnerName,
+            email: createdEmail || undefined,
+            username: createdUsername,
+            password: createdPassword,
+            restaurantId: newOwnerRestId,
+          });
+      if (ok === false) return;
+      setNewOwnerName('');
+      setNewOwnerEmail('');
+      setNewOwnerUsername('');
+      setNewOwnerPass('');
+      setNewOwnerRestName('');
+      setNewOwnerRestCity('Lubumbashi');
+      if (isCreatingNewVenue && restaurants.length > 0) {
+        setNewOwnerRestId(restaurants[0].id);
+      }
+      setShowAddOwner(false);
+      setCopiedCreds(false);
+      setCredentialsSummary({
+        ownerName: createdOwnerName,
+        restaurantName: assignedRestName,
+        email: createdEmail,
+        username: createdUsername,
+        password: createdPassword,
+        isActive: true,
+      });
+      showToast(t.toast.accountCreated);
+    } finally {
+      setCreateOwnerBusy(false);
+    }
   };
 
   const handleSaveEditOwner = async (e: React.FormEvent, userId: string) => {
@@ -432,8 +533,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
   const handleConfirmResetPassword = async (e: React.FormEvent, acc: PlatformUser) => {
     e.preventDefault();
-    if (resetNewPass.length < 4) {
-      showToast(t.auth.passwordTooShort, 'error');
+    if (resetNewPass.length < minPassLength) {
+      showToast(supabaseConfigured ? t.auth.passwordTooShortAuth : t.auth.passwordTooShort, 'error');
       return;
     }
     const assignedRestName =
@@ -630,7 +731,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   className="min-h-[42px] px-3 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-white"
                 />
                 <input
-                  type="text"
+                  type={supabaseConfigured ? 'email' : 'text'}
+                  required={supabaseConfigured}
                   value={oEmail}
                   onChange={(e) => setOEmail(e.target.value)}
                   placeholder={t.pro.ownerProEmail}
@@ -638,7 +740,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 />
                 <input
                   type="text"
-                  required
+                  required={!supabaseConfigured}
                   minLength={2}
                   maxLength={50}
                   value={oUsername}
@@ -650,7 +752,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <input
                     type="text"
                     required
-                    minLength={4}
+                    minLength={minPassLength}
                     value={oPass}
                     onChange={(e) => setOPass(e.target.value)}
                     placeholder={t.pro.ownerPassword}
@@ -677,7 +779,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] px-5 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-semibold text-white cursor-pointer"
+                  disabled={createRestBusy}
+                  className="min-h-[40px] px-5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
                 >
                   {t.pro.createRestaurant}
                 </button>
@@ -1132,7 +1235,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">{t.pro.ownerProEmail}</label>
                 <input
-                  type="text"
+                  type={supabaseConfigured ? 'email' : 'text'}
+                  required={supabaseConfigured}
                   value={newOwnerEmail}
                   onChange={(e) => setNewOwnerEmail(e.target.value)}
                   placeholder={t.pro.ownerProEmailPlaceholder}
@@ -1143,7 +1247,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <label className="block text-xs text-zinc-400 mb-1">{t.pro.ownerEmail}</label>
                 <input
                   type="text"
-                  required
+                  required={!supabaseConfigured}
                   minLength={2}
                   maxLength={50}
                   value={newOwnerUsername}
@@ -1158,7 +1262,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   <input
                     type="text"
                     required
-                    minLength={4}
+                    minLength={minPassLength}
                     value={newOwnerPass}
                     onChange={(e) => setNewOwnerPass(e.target.value)}
                     className="flex-1 min-w-0 min-h-[42px] px-3 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-white"
@@ -1227,7 +1331,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 </button>
                 <button
                   type="submit"
-                  className="min-h-[40px] px-5 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-semibold text-white cursor-pointer"
+                  disabled={createOwnerBusy}
+                  className="min-h-[40px] px-5 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
                 >
                   {t.pro.createOwnerBtn}
                 </button>
@@ -1434,7 +1539,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                         <input
                           type="text"
                           required
-                          minLength={4}
+                          minLength={minPassLength}
                           value={resetNewPass}
                           onChange={(e) => setResetNewPass(e.target.value)}
                           placeholder={t.pro.newPasswordPlaceholder}
@@ -1592,43 +1697,78 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       )}
 
       {/* Confirm Delete Restaurant Modal (Super Admin only) */}
-      {pendingDeleteRest && (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="confirm-delete-rest-title"
-        >
-          <div className="w-full max-w-md rounded-2xl bg-[#141418] border border-zinc-800 p-6 shadow-2xl space-y-4">
-            <h3
-              id="confirm-delete-rest-title"
-              className="font-display text-2xl font-bold text-white"
-            >
-              {t.pro.confirmDeleteRestTitle}
-            </h3>
-            <p className="text-sm text-zinc-300 leading-relaxed">
-              {t.pro.confirmDeleteRestBody}{' '}
-              <span className="font-semibold text-white">({pendingDeleteRest.name})</span>
-            </p>
-            <div className="flex justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setPendingDeleteRest(null)}
-                className="min-h-[42px] px-4 rounded-lg bg-zinc-800 hover:bg-zinc-700 text-sm font-medium text-zinc-200 cursor-pointer"
+      {pendingDeleteRest && (() => {
+        const restDishesCount = menuItems.filter(
+          (m) => m.restaurantId === pendingDeleteRest.id
+        ).length;
+        const restCategoriesCount = categories.filter(
+          (c) => c.restaurantId === pendingDeleteRest.id
+        ).length;
+        const restOwnersCount = users.filter(
+          (u) => u.role === 'restaurateur' && u.assignedRestaurantId === pendingDeleteRest.id
+        ).length;
+        const hasDependencies =
+          restDishesCount > 0 || restCategoriesCount > 0 || restOwnersCount > 0;
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 backdrop-blur-sm p-4"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="confirm-delete-rest-title"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-[#141418] border border-zinc-800 p-6 shadow-2xl space-y-4">
+              <h3
+                id="confirm-delete-rest-title"
+                className="font-display text-2xl font-bold text-white"
               >
-                {t.pro.cancel}
-              </button>
-              <button
-                type="button"
-                onClick={handleConfirmDeleteRestaurant}
-                className="min-h-[42px] px-4 rounded-lg bg-red-600 hover:bg-red-500 text-sm font-semibold text-white cursor-pointer"
-              >
-                {t.pro.confirmDeleteRestBtn}
-              </button>
+                {t.pro.confirmDeleteRestTitle}
+              </h3>
+              <p className="text-sm text-zinc-300 leading-relaxed">
+                {t.pro.confirmDeleteRestBody}{' '}
+                <span className="font-semibold text-white">({pendingDeleteRest.name})</span>
+              </p>
+              {hasDependencies && (
+                <div className="rounded-xl bg-red-950/30 border border-red-800/50 p-3.5 text-xs text-red-200 space-y-1 leading-relaxed">
+                  {(restDishesCount > 0 || restCategoriesCount > 0) && (
+                    <p>
+                      Données supprimées définitivement : {restDishesCount} plat(s)
+                      {restCategoriesCount > 0
+                        ? ` et ${restCategoriesCount} catégorie(s) propre(s)`
+                        : ''}
+                      .
+                    </p>
+                  )}
+                  {restOwnersCount > 0 && (
+                    <p>
+                      {restOwnersCount} compte(s) restaurateur(s) associé(s) seront détaché(s)
+                      sans être supprimé(s).
+                    </p>
+                  )}
+                </div>
+              )}
+              <div className="flex justify-end gap-3 pt-2">
+                <button
+                  type="button"
+                  disabled={deleteRestBusy}
+                  onClick={() => setPendingDeleteRest(null)}
+                  className="min-h-[42px] px-4 rounded-lg bg-zinc-800 hover:bg-zinc-700 disabled:opacity-60 text-sm font-medium text-zinc-200 cursor-pointer"
+                >
+                  {t.pro.cancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleteRestBusy}
+                  onClick={handleConfirmDeleteRestaurant}
+                  className="min-h-[42px] px-4 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-60 text-sm font-semibold text-white cursor-pointer"
+                >
+                  {t.pro.confirmDeleteRestBtn}
+                </button>
+              </div>
             </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 };

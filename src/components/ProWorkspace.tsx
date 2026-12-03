@@ -22,6 +22,7 @@ import {
   completeSupabasePasswordRecovery,
   fetchCurrentSupabaseUser,
   getSupabaseAppSessionToken,
+  LegacyReconciliationSummary,
   requestSupabasePasswordReset,
   signOutSupabase,
 } from '../services/supabaseData';
@@ -99,6 +100,7 @@ interface ProWorkspaceProps {
     name?: string;
   }) => Promise<PlatformUser | null>;
   onChangeOwnPassword: (currentPassword: string, newPassword: string) => Promise<boolean>;
+  onReconcileLegacyAccounts?: () => Promise<LegacyReconciliationSummary | null>;
   onSaveMenuItem: (item: MenuItem, isNew: boolean) => void;
   onDeleteMenuItem: (itemId: string) => void;
   onToggleAvailability: (itemId: string) => void;
@@ -135,6 +137,7 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   onResetUserPassword,
   onUpdateOwnCredentials,
   onChangeOwnPassword,
+  onReconcileLegacyAccounts,
   onSaveMenuItem,
   onDeleteMenuItem,
   onToggleAvailability,
@@ -200,6 +203,8 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   const [ownerNewPass, setOwnerNewPass] = useState('');
   const [ownerConfirmPass, setOwnerConfirmPass] = useState('');
   const [ownerPassBusy, setOwnerPassBusy] = useState(false);
+  const [reconcileBusy, setReconcileBusy] = useState(false);
+  const [reconcileSummary, setReconcileSummary] = useState<LegacyReconciliationSummary | null>(null);
 
   // Scrub any legacy localStorage user session ID on startup
   useEffect(() => {
@@ -450,8 +455,9 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
   const handleOwnerChangePassword = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (ownerNewPass.length < 4) {
-      showToast(t.auth.passwordTooShort, 'error');
+    const minLen = supabaseReady ? 6 : 4;
+    if (ownerNewPass.length < minLen) {
+      showToast(supabaseReady ? t.auth.passwordTooShortAuth : t.auth.passwordTooShort, 'error');
       return;
     }
     if (ownerNewPass !== ownerConfirmPass) {
@@ -706,7 +712,7 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
               <input
                 type="password"
                 required
-                minLength={4}
+                minLength={supabaseReady ? 6 : 4}
                 value={ownerNewPass}
                 onChange={(e) => setOwnerNewPass(e.target.value)}
                 className="w-full min-h-[40px] px-3 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white"
@@ -719,7 +725,7 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
               <input
                 type="password"
                 required
-                minLength={4}
+                minLength={supabaseReady ? 6 : 4}
                 value={ownerConfirmPass}
                 onChange={(e) => setOwnerConfirmPass(e.target.value)}
                 className="w-full min-h-[40px] px-3 rounded-lg bg-zinc-900 border border-zinc-700 text-xs text-white"
@@ -859,6 +865,7 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         {currentUser.role === 'super_admin' && adminMode === 'overview' && (
           <AdminDashboard
             restaurants={restaurants}
+            categories={categories}
             menuItems={menuItems}
             users={users}
             onAddRestaurant={onAddRestaurant}
@@ -1092,6 +1099,84 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                 </li>
               </ul>
             </div>
+
+            {supabaseReady && onReconcileLegacyAccounts && (
+              <div className="rounded-xl bg-zinc-900 border border-orange-500/30 p-4 space-y-3">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <div>
+                    <h3 className="text-sm font-semibold text-white">{t.pro.reconcileTitle}</h3>
+                    <p className="text-xs text-zinc-400 mt-1">{t.pro.reconcileBody}</p>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={reconcileBusy}
+                    onClick={async () => {
+                      setReconcileBusy(true);
+                      try {
+                        const summary = await onReconcileLegacyAccounts();
+                        if (summary) setReconcileSummary(summary);
+                      } finally {
+                        setReconcileBusy(false);
+                      }
+                    }}
+                    className="inline-flex items-center gap-2 min-h-[40px] px-4 rounded-lg bg-red-600 hover:bg-red-500 disabled:opacity-60 text-xs font-semibold text-white shrink-0 cursor-pointer"
+                  >
+                    <RefreshCw
+                      className={`w-3.5 h-3.5 ${reconcileBusy ? 'animate-spin' : ''}`}
+                      aria-hidden="true"
+                    />
+                    <span>{t.pro.reconcileBtn}</span>
+                  </button>
+                </div>
+
+                {reconcileSummary && (
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-2 pt-2 border-t border-zinc-800 text-xs">
+                    <div className="rounded-lg bg-zinc-950/60 px-3 py-2">
+                      <span className="text-zinc-400">Comptes restaurateurs :</span>{' '}
+                      <strong className="text-white tabular-nums">
+                        {reconcileSummary.totalRestaurateurs}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-zinc-950/60 px-3 py-2">
+                      <span className="text-zinc-400">Alignés Auth :</span>{' '}
+                      <strong className="text-emerald-400 tabular-nums">
+                        {reconcileSummary.alignedWithAuth}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-zinc-950/60 px-3 py-2">
+                      <span className="text-zinc-400">IDs réconciliés :</span>{' '}
+                      <strong className="text-orange-300 tabular-nums">
+                        {reconcileSummary.reconciledIds}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-zinc-950/60 px-3 py-2">
+                      <span className="text-zinc-400">E-mails confirmés :</span>{' '}
+                      <strong className="text-emerald-400 tabular-nums">
+                        {reconcileSummary.confirmedEmails}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-zinc-950/60 px-3 py-2">
+                      <span className="text-zinc-400">Sans e-mail :</span>{' '}
+                      <strong className="text-zinc-200 tabular-nums">
+                        {reconcileSummary.missingEmailCount}
+                      </strong>
+                    </div>
+                    <div className="rounded-lg bg-zinc-950/60 px-3 py-2">
+                      <span className="text-zinc-400">Sans compte Auth :</span>{' '}
+                      <strong className="text-amber-300 tabular-nums">
+                        {reconcileSummary.missingAuthUsersCount}
+                      </strong>
+                    </div>
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
+        )}
+
+        {currentUser.role === 'restaurateur' && !scopedRestaurant && (
+          <div className="rounded-2xl bg-[#141418] border border-orange-500/40 p-6 text-sm text-zinc-300">
+            {t.pro.unassignedDashboardNotice}
           </div>
         )}
 

@@ -11,6 +11,7 @@ interface OfflineIndicatorProps {
   autoRetrying?: boolean;
   conflictItems?: SyncConflictDetail[];
   lastSyncedAt?: string | null;
+  loungeTheme?: boolean;
   onSyncNow: () => void;
   onResolveConflict?: (strategy: 'keep_local' | 'use_server') => void;
 }
@@ -23,6 +24,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
   autoRetrying = false,
   conflictItems = [],
   lastSyncedAt,
+  loungeTheme = false,
   onSyncNow,
   onResolveConflict,
 }) => {
@@ -100,13 +102,17 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       aria-live="polite"
       className={`fixed bottom-4 left-4 z-40 ${
         mustShowOnMobile ? 'flex' : 'hidden sm:flex'
-      } items-center gap-2 max-w-[calc(100vw-11.5rem)] sm:max-w-md rounded-xl bg-[#141418]/95 backdrop-blur-md border ${
-        syncStatus === 'offline'
-          ? 'border-orange-500/50'
-          : syncStatus === 'error'
-          ? 'border-red-500/50'
-          : 'border-zinc-800'
-      } px-3 py-2 text-xs font-medium text-zinc-200 shadow-xl print:hidden`}
+      } items-center gap-2 max-w-[calc(100vw-11.5rem)] sm:max-w-md rounded-xl backdrop-blur-md border ${
+        loungeTheme
+          ? 'bg-[#263D35]/95 border-[#71877D]/60 text-[#F0E5D0]'
+          : `bg-[#141418]/95 text-zinc-200 ${
+              syncStatus === 'offline'
+                ? 'border-orange-500/50'
+                : syncStatus === 'error'
+                ? 'border-red-500/50'
+                : 'border-zinc-800'
+            }`
+      } px-3 py-2 text-xs font-medium shadow-xl print:hidden`}
     >
       {syncStatus === 'offline' ? (
         <>

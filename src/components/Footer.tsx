@@ -4,32 +4,64 @@ import { AppView } from '../types/menu';
 
 interface FooterProps {
   onNavigateView: (view: AppView, sectionId?: string) => void;
+  loungeTheme?: boolean;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onNavigateView }) => {
+export const Footer: React.FC<FooterProps> = ({ onNavigateView, loungeTheme = false }) => {
   const { t } = useLanguage();
 
   return (
-    <footer className="bg-[#070709] border-t border-zinc-800/80 py-12">
+    <footer
+      className={
+        loungeTheme
+          ? 'bg-[#263D35] border-t border-[#71877D]/45 py-12'
+          : 'bg-[#070709] border-t border-zinc-800/80 py-12'
+      }
+    >
       <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8">
-        <div className="grid grid-cols-1 md:grid-cols-12 gap-8 pb-10 border-b border-zinc-800/80">
+        <div
+          className={`grid grid-cols-1 md:grid-cols-12 gap-8 pb-10 border-b ${
+            loungeTheme ? 'border-[#71877D]/35' : 'border-zinc-800/80'
+          }`}
+        >
           <div className="md:col-span-5">
-            <span className="font-display text-2xl font-bold tracking-wider text-white">
-              SMARTMENU <span className="text-orange-500">QR</span>
+            <span
+              className={`font-display text-2xl font-bold tracking-wider ${
+                loungeTheme ? 'text-[#F0E5D0]' : 'text-white'
+              }`}
+            >
+              SMARTMENU{' '}
+              <span className={loungeTheme ? 'text-[#D6C5A2]' : 'text-orange-500'}>QR</span>
             </span>
-            <p className="mt-3 text-sm text-zinc-400 leading-relaxed max-w-sm">
+            <p
+              className={`mt-3 text-sm leading-relaxed max-w-sm ${
+                loungeTheme ? 'text-[#F0E5D0]/85' : 'text-zinc-400'
+              }`}
+            >
               {t.footer.tagline}
             </p>
           </div>
 
           <div className="md:col-span-3">
-            <p className="text-xs font-semibold text-zinc-300 tracking-wide mb-3">Navigation</p>
-            <ul className="space-y-2 text-sm text-zinc-400">
+            <p
+              className={`text-xs font-semibold tracking-wide mb-3 ${
+                loungeTheme ? 'text-[#D6C5A2]' : 'text-zinc-300'
+              }`}
+            >
+              Navigation
+            </p>
+            <ul
+              className={`space-y-2 text-sm ${
+                loungeTheme ? 'text-[#F0E5D0]/85' : 'text-zinc-400'
+              }`}
+            >
               <li>
                 <button
                   type="button"
                   onClick={() => onNavigateView('customer', 'top')}
-                  className="hover:text-white transition-colors cursor-pointer"
+                  className={`${
+                    loungeTheme ? 'hover:text-[#D6C5A2]' : 'hover:text-white'
+                  } transition-colors cursor-pointer`}
                 >
                   {t.nav.home}
                 </button>
@@ -38,7 +70,9 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateView }) => {
                 <button
                   type="button"
                   onClick={() => onNavigateView('customer', 'specialties')}
-                  className="hover:text-white transition-colors cursor-pointer"
+                  className={`${
+                    loungeTheme ? 'hover:text-[#D6C5A2]' : 'hover:text-white'
+                  } transition-colors cursor-pointer`}
                 >
                   {t.nav.specialties}
                 </button>
@@ -47,7 +81,9 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateView }) => {
                 <button
                   type="button"
                   onClick={() => onNavigateView('customer', 'menu')}
-                  className="hover:text-white transition-colors cursor-pointer"
+                  className={`${
+                    loungeTheme ? 'hover:text-[#D6C5A2]' : 'hover:text-white'
+                  } transition-colors cursor-pointer`}
                 >
                   {t.nav.menu}
                 </button>
@@ -56,7 +92,9 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateView }) => {
                 <button
                   type="button"
                   onClick={() => onNavigateView('pro')}
-                  className="hover:text-orange-400 transition-colors cursor-pointer"
+                  className={`${
+                    loungeTheme ? 'hover:text-[#D6C5A2]' : 'hover:text-orange-400'
+                  } transition-colors cursor-pointer`}
                 >
                   {t.nav.pro}
                 </button>
@@ -65,14 +103,28 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateView }) => {
           </div>
 
           <div className="md:col-span-4">
-            <p className="text-xs font-semibold text-zinc-300 tracking-wide mb-3">
+            <p
+              className={`text-xs font-semibold tracking-wide mb-3 ${
+                loungeTheme ? 'text-[#D6C5A2]' : 'text-zinc-300'
+              }`}
+            >
               {t.footer.disclaimerTitle}
             </p>
-            <p className="text-xs text-zinc-400 leading-relaxed">{t.footer.disclaimerBody}</p>
+            <p
+              className={`text-xs leading-relaxed ${
+                loungeTheme ? 'text-[#F0E5D0]/80' : 'text-zinc-400'
+              }`}
+            >
+              {t.footer.disclaimerBody}
+            </p>
           </div>
         </div>
 
-        <div className="pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-zinc-500">
+        <div
+          className={`pt-6 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs ${
+            loungeTheme ? 'text-[#F0E5D0]/70' : 'text-zinc-500'
+          }`}
+        >
           <p>{t.footer.rights}</p>
           <p>© {new Date().getFullYear()} SMARTMENU QR</p>
         </div>

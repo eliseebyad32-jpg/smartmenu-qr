@@ -94,9 +94,17 @@ export const ProAuthGate: React.FC<ProAuthGateProps> = ({
       if (supabaseReady) {
         const result = await signInWithSupabase(identifier, password);
         if (!result.user) {
-          let msg: string = t.auth.invalidCreds;
+          let msg: string = identifier.includes('@')
+            ? t.auth.invalidEmailCreds
+            : t.auth.invalidCreds;
           if (result.reason === 'locked') {
-            msg = t.auth.lockedError;
+            msg = result.retryAfterSeconds
+              ? `${t.auth.lockedError} (${result.retryAfterSeconds}s)`
+              : t.auth.lockedError;
+          } else if (result.reason === 'inactive') {
+            msg = t.auth.accountSuspended;
+          } else if (result.reason === 'email_not_confirmed') {
+            msg = t.auth.emailNotConfirmed;
           } else if (result.reason === 'profile_missing') {
             msg = t.auth.profileMissing;
           } else if (result.reason === 'profile_error') {
@@ -107,6 +115,10 @@ export const ProAuthGate: React.FC<ProAuthGateProps> = ({
             msg = result.errorDetail
               ? `${t.auth.idMismatch} (${result.errorDetail})`
               : t.auth.idMismatch;
+          } else if (result.reason === 'auth_error') {
+            msg = result.errorDetail
+              ? `${t.auth.authServiceError} (${result.errorDetail})`
+              : t.auth.authServiceError;
           }
           setError(msg);
           showToast(msg, 'error');

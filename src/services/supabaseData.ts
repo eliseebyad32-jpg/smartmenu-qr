@@ -4,7 +4,11 @@ import {
   readRenewableRefreshToken,
   saveRenewableRefreshToken,
 } from './secureSessionStore';
-import { getSupabaseClient } from './supabaseClient';
+import {
+  createEphemeralSupabaseClient,
+  getSupabaseClient,
+  getSupabasePublicConfig,
+} from './supabaseClient';
 
 export const RESTAURANT_ASSETS_BUCKET = 'restaurant-assets';
 
@@ -35,6 +39,21 @@ function isRpcMissingError(err: { code?: string; message?: string } | null | und
   if (!err) return false;
   const msg = String(err.message || '');
   return err.code === 'PGRST202' || err.code === '42883' || msg.includes('Could not find the function');
+}
+
+function toSupabaseError(
+  err:
+    | { code?: string; message?: string; hint?: string; details?: string }
+    | Error
+    | null
+    | undefined,
+  fallbackMessage: string
+): Error {
+  if (err instanceof Error) return err;
+  const message = String(err?.message || '').trim() || fallbackMessage;
+  const wrapped = new Error(message) as Error & { code?: string };
+  if (err?.code) wrapped.code = err.code;
+  return wrapped;
 }
 
 interface DbRestaurantRow {
@@ -274,11 +293,17 @@ export async function fetchSupabaseCatalog(force = false): Promise<SupabaseCatal
         .from('restaurants')
         .select(RESTAURANT_COLUMNS)
         .order('created_at', { ascending: true }),
-      supabase.from('categories').select(CATEGORY_COLUMNS).order('sort_order', { ascending: true }),
+      supabase
+        .from('categories')
+        .select(CATEGORY_COLUMNS)
+        .order('sort_order', { ascending: true })
+        .limit(1000),
       supabase
         .from('menu_items')
         .select(MENU_ITEM_COLUMNS)
-        .order('created_at', { ascending: false }),
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .limit(1000),
       supabase.auth.getSession(),
     ]);
 
@@ -346,12 +371,15 @@ export async function fetchSupabaseRestaurantCatalogBySlug(
       .from('categories')
       .select(CATEGORY_COLUMNS)
       .or(`restaurant_id.is.null,restaurant_id.eq.${restaurant.id}`)
-      .order('sort_order', { ascending: true }),
+      .order('sort_order', { ascending: true })
+      .limit(1000),
     supabase
       .from('menu_items')
       .select(MENU_ITEM_COLUMNS)
       .eq('restaurant_id', restaurant.id)
-      .order('created_at', { ascending: false }),
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: true })
+      .limit(1000),
   ]);
 
   if (catRes.error) throw catRes.error;
@@ -366,11 +394,13 @@ export async function fetchSupabaseRestaurantCatalogBySlug(
 
 export type AuthFailureReason =
   | 'invalid_credentials'
+  | 'email_not_confirmed'
   | 'profile_missing'
   | 'profile_error'
   | 'id_mismatch'
   | 'inactive'
-  | 'locked';
+  | 'locked'
+  | 'auth_error';
 
 export interface SupabaseAuthResult {
   user: PlatformUser | null;
@@ -620,16 +650,141 @@ export async function signInWithSupabase(
 ): Promise<SupabaseAuthResult> {
   const supabase = getSupabaseClient();
   if (!supabase) {
-    return { user: null, reason: 'invalid_credentials' };
+    return { user: null, reason: 'auth_error', errorDetail: 'Supabase client is not configured' };
   }
 
   const trimmed = identifier.trim();
+  if (!trimmed || !password) {
+    return { user: null, reason: 'invalid_credentials' };
+  }
+
+  // 1. Primary authentication via Supabase Auth (email + password)
+  if (trimmed.includes('@')) {
+    const { data, error } = await supabase.auth.signInWithPassword({
+      email: trimmed.toLowerCase(),
+      password,
+    });
+
+    if (!error && data.user) {
+      memorySupabaseSessionToken = null;
+      const resolved = await resolveProfileForAuthUser(data.user);
+      if (!resolved.user) {
+        await supabase.auth.signOut();
+        return resolved;
+      }
+
+      if (password.length >= 6) {
+        void supabase.rpc('sync_own_app_credential', { p_new_password: password }).then(
+          () => null,
+          () => null
+        );
+      }
+
+      return resolved;
+    }
+
+    const msgLower = String(error?.message || '').toLowerCase();
+    if (msgLower.includes('email not confirmed')) {
+      return {
+        user: null,
+        reason: 'email_not_confirmed',
+        errorDetail: error?.message,
+      };
+    }
+    if (msgLower.includes('user is banned') || msgLower.includes('banned')) {
+      return {
+        user: null,
+        reason: 'inactive',
+        errorDetail: error?.message,
+      };
+    }
+    if (
+      msgLower.includes('too many requests') ||
+      msgLower.includes('rate limit') ||
+      error?.status === 429
+    ) {
+      return {
+        user: null,
+        reason: 'locked',
+        errorDetail: error?.message,
+      };
+    }
+
+    const isInvalidLoginCreds =
+      msgLower.includes('invalid login credentials') || error?.status === 400;
+
+    if (!isInvalidLoginCreds && error?.message) {
+      return {
+        user: null,
+        reason: 'auth_error',
+        errorDetail: error.message,
+      };
+    }
+
+    // Legacy fallback: allow un-migrated accounts stored only in app_credentials
+    const { data: legacyRpc, error: legacyErr } = await supabase.rpc('login_with_identifier', {
+      p_identifier: trimmed,
+      p_password: password,
+    });
+
+    if (!legacyErr && legacyRpc) {
+      const res = legacyRpc as {
+        ok?: boolean;
+        token?: string;
+        refresh_token?: string;
+        refresh_expires_at?: string;
+        user?: DbProfileRow;
+        reason?: string;
+        retry_after_seconds?: number;
+      };
+
+      if (res.ok && res.token && res.user) {
+        const mapped = mapProfileToPlatformUser(res.user);
+        if (!mapped.isActive) {
+          return { user: null, reason: 'inactive' };
+        }
+        memorySupabaseSessionToken = res.token;
+        if (res.refresh_token) {
+          await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
+        }
+        return { user: mapped };
+      }
+
+      if (res.reason === 'locked') {
+        return {
+          user: null,
+          reason: 'locked',
+          retryAfterSeconds: res.retry_after_seconds,
+        };
+      }
+
+      if (res.reason === 'inactive') {
+        return { user: null, reason: 'inactive' };
+      }
+    }
+
+    return {
+      user: null,
+      reason: 'invalid_credentials',
+      errorDetail: error?.message,
+    };
+  }
+
+  // 2. Simple username login (e.g. Super Admin username without '@')
   const { data: rpcData, error: rpcError } = await supabase.rpc('login_with_identifier', {
     p_identifier: trimmed,
     p_password: password,
   });
 
-  if (!rpcError && rpcData) {
+  if (rpcError) {
+    return {
+      user: null,
+      reason: 'auth_error',
+      errorDetail: rpcError.message,
+    };
+  }
+
+  if (rpcData) {
     const res = rpcData as {
       ok?: boolean;
       token?: string;
@@ -641,13 +796,11 @@ export async function signInWithSupabase(
     };
 
     if (res.ok && res.token && res.user) {
-      memorySupabaseSessionToken = res.token;
       const mapped = mapProfileToPlatformUser(res.user);
       if (!mapped.isActive) {
-        memorySupabaseSessionToken = null;
-        await clearRenewableRefreshToken('supabase');
         return { user: null, reason: 'inactive' };
       }
+      memorySupabaseSessionToken = res.token;
       if (res.refresh_token) {
         await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
       }
@@ -665,26 +818,6 @@ export async function signInWithSupabase(
     if (res.reason === 'inactive') {
       return { user: null, reason: 'inactive' };
     }
-  }
-
-  // Fallback / primary flow for Supabase Auth email+password accounts (e.g. eliseebyad32@gmail.com)
-  if (trimmed.includes('@')) {
-    const { data, error } = await supabase.auth.signInWithPassword({
-      email: trimmed,
-      password,
-    });
-
-    if (error || !data.user) {
-      return { user: null, reason: 'invalid_credentials' };
-    }
-
-    const resolved = await resolveProfileForAuthUser(data.user);
-    if (!resolved.user) {
-      await supabase.auth.signOut();
-      return resolved;
-    }
-
-    return resolved;
   }
 
   return { user: null, reason: 'invalid_credentials' };
@@ -763,8 +896,11 @@ export async function completeSupabasePasswordRecovery(newPassword: string): Pro
     };
   }
 
-  if (resolved.user.role === 'super_admin') {
-    try {
+  try {
+    const { error: syncErr } = await supabase.rpc('sync_own_app_credential', {
+      p_new_password: newPassword,
+    });
+    if (syncErr && isRpcMissingError(syncErr) && resolved.user.role === 'super_admin') {
       await supabase.rpc('update_own_credentials', {
         p_username: resolved.user.username || data.user.email || 'admin',
         p_new_password: newPassword,
@@ -772,9 +908,9 @@ export async function completeSupabasePasswordRecovery(newPassword: string): Pro
         p_email: resolved.user.email ? null : data.user.email || null,
         p_session_token: memorySupabaseSessionToken,
       });
-    } catch {
-      // Auth password already succeeded; ignore if RPC schema upgrade isn't applied yet
     }
+  } catch {
+    // Auth password already succeeded; ignore optional app_credentials sync warning on legacy DB
   }
 
   return { ok: true, user: resolved.user };
@@ -798,7 +934,7 @@ export async function updateOwnSupabaseCredentials(payload: {
   });
 
   if (error || !data) {
-    throw error || new Error('Impossible de mettre à jour les identifiants');
+    throw toSupabaseError(error, 'Impossible de mettre à jour les identifiants');
   }
 
   // Keep linked Supabase Auth password in sync when logged in via Supabase Auth session
@@ -821,22 +957,48 @@ export async function changeOwnSupabasePassword(
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase not configured');
 
+  const { data: sessionRes } = await supabase.auth.getSession();
+  const authUserEmail = sessionRes.session?.user?.email?.trim();
+
+  if (sessionRes.session?.user && authUserEmail) {
+    if (newPassword.length < 6) {
+      throw new Error('Le mot de passe doit contenir au moins 6 caractères.');
+    }
+    const ephemeral = createEphemeralSupabaseClient();
+    if (ephemeral) {
+      const { error: verifyErr } = await ephemeral.auth.signInWithPassword({
+        email: authUserEmail,
+        password: currentPassword,
+      });
+      if (verifyErr) {
+        const msg = String(verifyErr.message || '').toLowerCase();
+        if (msg.includes('invalid login credentials')) {
+          throw new Error('Mot de passe actuel incorrect.');
+        }
+        throw toSupabaseError(verifyErr, 'Impossible de vérifier le mot de passe actuel');
+      }
+    }
+
+    const { error: updateErr } = await supabase.auth.updateUser({ password: newPassword });
+    if (updateErr) {
+      throw toSupabaseError(updateErr, 'Impossible de modifier le mot de passe');
+    }
+
+    try {
+      await supabase.rpc('sync_own_app_credential', { p_new_password: newPassword });
+    } catch {
+      // Primary Supabase Auth password already updated
+    }
+    return;
+  }
+
   const { error } = await supabase.rpc('change_own_password', {
     p_current_password: currentPassword,
     p_new_password: newPassword,
     p_session_token: memorySupabaseSessionToken,
   });
 
-  if (error) throw error;
-
-  try {
-    const { data: sessionRes } = await supabase.auth.getSession();
-    if (sessionRes.session?.user && newPassword.length >= 6) {
-      await supabase.auth.updateUser({ password: newPassword });
-    }
-  } catch {
-    // Primary password hash already updated securely in PostgreSQL
-  }
+  if (error) throw toSupabaseError(error, 'Impossible de modifier le mot de passe');
 }
 
 export async function upsertRestaurantInSupabase(
@@ -857,7 +1019,7 @@ export async function upsertRestaurantInSupabase(
   }
 
   if (!isRpcMissingError(rpcError) || memorySupabaseSessionToken) {
-    throw rpcError;
+    throw toSupabaseError(rpcError, 'Impossible de sauvegarder le restaurant');
   }
 
   if (isNew) {
@@ -866,7 +1028,7 @@ export async function upsertRestaurantInSupabase(
       .upsert(row, { onConflict: 'id' })
       .select()
       .single();
-    if (error) throw error;
+    if (error) throw toSupabaseError(error, 'Impossible de créer le restaurant');
     return mapRowToRestaurant(data as DbRestaurantRow);
   }
 
@@ -876,7 +1038,7 @@ export async function upsertRestaurantInSupabase(
     .eq('id', restaurant.id)
     .select()
     .single();
-  if (error) throw error;
+  if (error) throw toSupabaseError(error, 'Impossible de mettre à jour le restaurant');
   return mapRowToRestaurant(data as DbRestaurantRow);
 }
 
@@ -905,6 +1067,71 @@ export async function toggleRestaurantStatusInSupabase(
   if (error) throw error;
 }
 
+export interface EdgeFunctionError extends Error {
+  status?: number;
+  notDeployed?: boolean;
+}
+
+async function invokeManageRestaurateurEdgeFunction<T extends { ok?: boolean; error?: string }>(
+  payload: Record<string, unknown>
+): Promise<T> {
+  const supabase = getSupabaseClient();
+  const config = getSupabasePublicConfig();
+  if (!supabase || !config) {
+    throw new Error('Supabase not configured');
+  }
+
+  const { data: sessionRes } = await supabase.auth.getSession();
+  const accessToken = sessionRes.session?.access_token;
+  if (!accessToken && !memorySupabaseSessionToken) {
+    throw new Error('Session Super Admin expirée ou manquante. Reconnectez-vous.');
+  }
+
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? globalThis.setTimeout(() => controller.abort(), 12_000) : null;
+
+  let res: Response;
+  try {
+    res = await fetch(`${config.url}/functions/v1/manage-restaurateur-auth`, {
+      method: 'POST',
+      headers: {
+        apikey: config.anonKey,
+        Authorization: `Bearer ${accessToken || config.anonKey}`,
+        'Content-Type': 'application/json',
+        ...(memorySupabaseSessionToken ? { 'x-app-session-token': memorySupabaseSessionToken } : {}),
+      },
+      body: JSON.stringify(payload),
+      cache: 'no-store',
+      ...(controller ? { signal: controller.signal } : {}),
+    });
+  } catch {
+    const err = new Error(
+      'Impossible de joindre l’Edge Function Supabase (manage-restaurateur-auth). Vérifiez votre connexion et le déploiement de la fonction.'
+    ) as EdgeFunctionError;
+    err.notDeployed = true;
+    throw err;
+  } finally {
+    if (timer !== null) globalThis.clearTimeout(timer);
+  }
+
+  const parsed = (await res.json().catch(() => ({}))) as T & { message?: string };
+  if (!res.ok || parsed.ok === false) {
+    const isMissing = res.status === 404;
+    const message =
+      parsed.error ||
+      parsed.message ||
+      (isMissing
+        ? 'L’Edge Function manage-restaurateur-auth n’est pas encore déployée sur votre projet Supabase.'
+        : `Erreur Edge Function (HTTP ${res.status}).`);
+    const err = new Error(message) as EdgeFunctionError;
+    err.status = res.status;
+    err.notDeployed = isMissing;
+    throw err;
+  }
+
+  return parsed;
+}
+
 export async function createOwnerAccountInSupabase(payload: {
   name: string;
   username: string;
@@ -912,39 +1139,69 @@ export async function createOwnerAccountInSupabase(payload: {
   restaurantId: string;
   email?: string;
 }): Promise<PlatformUser> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error('Supabase not configured');
-
-  const { data, error } = await supabase.rpc('admin_create_restaurateur', {
-    p_username: payload.username.trim(),
-    p_full_name: payload.name.trim(),
-    p_password: payload.password,
-    p_restaurant_id: payload.restaurantId,
-    p_email: payload.email?.trim() || '',
-    p_session_token: memorySupabaseSessionToken,
-  });
-
-  if (error || !data) {
-    throw error || new Error('Impossible de créer le compte restaurateur');
+  const email = (payload.email || '').trim().toLowerCase();
+  if (!email || !email.includes('@')) {
+    throw new Error(
+      'Une adresse e-mail valide est requise pour créer le compte dans Supabase Authentication.'
+    );
+  }
+  if (payload.password.length < 6) {
+    throw new Error('Le mot de passe doit contenir au moins 6 caractères pour Supabase Authentication.');
   }
 
-  return mapProfileToPlatformUser(data as DbProfileRow);
+  const data = await invokeManageRestaurateurEdgeFunction<{
+    ok: boolean;
+    user: DbProfileRow;
+  }>({
+    action: 'create_restaurateur',
+    email,
+    password: payload.password,
+    fullName: payload.name.trim(),
+    username: payload.username.trim(),
+    restaurantId: payload.restaurantId,
+  });
+
+  if (!data.user) {
+    throw new Error('Réponse invalide de l’Edge Function lors de la création du compte.');
+  }
+
+  return mapProfileToPlatformUser(data.user);
 }
 
 export async function resetUserPasswordInSupabase(
   userId: string,
   newPassword: string
-): Promise<void> {
-  const supabase = getSupabaseClient();
-  if (!supabase) throw new Error('Supabase not configured');
+): Promise<{ userId?: string }> {
+  if (newPassword.length < 6) {
+    throw new Error('Le mot de passe doit contenir au moins 6 caractères.');
+  }
 
-  const { error } = await supabase.rpc('admin_reset_user_password', {
-    p_user_id: userId,
-    p_new_password: newPassword,
-    p_session_token: memorySupabaseSessionToken,
+  const res = await invokeManageRestaurateurEdgeFunction<{ ok: boolean; userId?: string }>({
+    action: 'reset_password',
+    userId,
+    newPassword,
   });
+  return { userId: res.userId };
+}
 
-  if (error) throw error;
+export interface LegacyReconciliationSummary {
+  totalRestaurateurs: number;
+  alignedWithAuth: number;
+  reconciledIds: number;
+  confirmedEmails: number;
+  missingEmailCount: number;
+  missingAuthUsersCount: number;
+  missingAuthEmails: string[];
+}
+
+export async function reconcileLegacyRestaurateursInSupabase(): Promise<LegacyReconciliationSummary> {
+  const res = await invokeManageRestaurateurEdgeFunction<{
+    ok: boolean;
+    summary: LegacyReconciliationSummary;
+  }>({
+    action: 'reconcile_legacy',
+  });
+  return res.summary;
 }
 
 export async function deleteRestaurantInSupabase(restaurantId: string): Promise<void> {
@@ -958,7 +1215,7 @@ export async function deleteRestaurantInSupabase(restaurantId: string): Promise<
   if (!rpcErr) return;
 
   if (!isRpcMissingError(rpcErr) || memorySupabaseSessionToken) {
-    throw rpcErr;
+    throw toSupabaseError(rpcErr, 'Impossible de supprimer cet établissement.');
   }
 
   // Fallback sequence if the older 1-arg RPC exists without session param
@@ -971,22 +1228,22 @@ export async function deleteRestaurantInSupabase(restaurantId: string): Promise<
     .from('menu_items')
     .delete()
     .eq('restaurant_id', restaurantId);
-  if (itemsErr) throw itemsErr;
+  if (itemsErr) throw toSupabaseError(itemsErr, 'Impossible de supprimer les plats associés.');
 
   const { error: catsErr } = await supabase
     .from('categories')
     .delete()
     .eq('restaurant_id', restaurantId);
-  if (catsErr) throw catsErr;
+  if (catsErr) throw toSupabaseError(catsErr, 'Impossible de supprimer les catégories associées.');
 
   const { error: profErr } = await supabase
     .from('profiles')
     .update({ restaurant_id: null })
     .eq('restaurant_id', restaurantId);
-  if (profErr) throw profErr;
+  if (profErr) throw toSupabaseError(profErr, 'Impossible de détacher les comptes associés.');
 
   const { error: restErr } = await supabase.from('restaurants').delete().eq('id', restaurantId);
-  if (restErr) throw restErr;
+  if (restErr) throw toSupabaseError(restErr, 'Impossible de supprimer cet établissement.');
 }
 
 export async function toggleUserProfileActiveInSupabase(
@@ -995,6 +1252,20 @@ export async function toggleUserProfileActiveInSupabase(
 ): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase not configured');
+
+  try {
+    await invokeManageRestaurateurEdgeFunction({
+      action: 'toggle_active',
+      userId,
+      isActive,
+    });
+    return;
+  } catch (err) {
+    const edgeErr = err as EdgeFunctionError;
+    if (!edgeErr.notDeployed) {
+      throw err;
+    }
+  }
 
   const { error: rpcErr } = await supabase.rpc('admin_toggle_user_active', {
     p_user_id: userId,
@@ -1020,6 +1291,20 @@ export async function reassignOwnerRestaurantInSupabase(
 ): Promise<void> {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase not configured');
+
+  try {
+    await invokeManageRestaurateurEdgeFunction({
+      action: 'reassign_owner',
+      userId,
+      restaurantId,
+    });
+    return;
+  } catch (err) {
+    const edgeErr = err as EdgeFunctionError;
+    if (!edgeErr.notDeployed) {
+      throw err;
+    }
+  }
 
   const { error: rpcErr } = await supabase.rpc('admin_reassign_owner', {
     p_user_id: userId,
@@ -1049,6 +1334,28 @@ export async function updateOwnerProfileInSupabase(payload: {
   const supabase = getSupabaseClient();
   if (!supabase) throw new Error('Supabase not configured');
 
+  try {
+    const edgeRes = await invokeManageRestaurateurEdgeFunction<{
+      ok: boolean;
+      user: DbProfileRow;
+    }>({
+      action: 'update_profile',
+      userId: payload.userId,
+      username: payload.username.trim(),
+      fullName: payload.name.trim(),
+      email: payload.email?.trim() || '',
+      restaurantId: payload.restaurantId,
+    });
+    if (edgeRes.user) {
+      return mapProfileToPlatformUser(edgeRes.user);
+    }
+  } catch (err) {
+    const edgeErr = err as EdgeFunctionError;
+    if (!edgeErr.notDeployed) {
+      throw err;
+    }
+  }
+
   const { data, error } = await supabase.rpc('admin_update_profile', {
     p_user_id: payload.userId,
     p_username: payload.username.trim(),
@@ -1059,7 +1366,7 @@ export async function updateOwnerProfileInSupabase(payload: {
   });
 
   if (error || !data) {
-    throw error || new Error('Impossible de mettre à jour le profil.');
+    throw toSupabaseError(error, 'Impossible de mettre à jour le profil.');
   }
 
   return mapProfileToPlatformUser(data as DbProfileRow);

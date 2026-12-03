@@ -18,6 +18,17 @@
   }
 }
 
+.theme-tiptop-lounge {
+  --font-display: "Playfair Display", Georgia, serif;
+}
+
+.theme-tiptop-lounge h1,
+.theme-tiptop-lounge h2,
+.theme-tiptop-lounge h3,
+.theme-tiptop-lounge .font-display {
+  font-family: "Playfair Display", Georgia, serif;
+}
+
 .no-scrollbar::-webkit-scrollbar {
   display: none;
 }

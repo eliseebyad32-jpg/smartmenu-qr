@@ -480,7 +480,12 @@ begin
     (p.username is not null and lower(trim(p.username)) = v_key)
     or (p.email <> '' and lower(trim(p.email)) = v_key)
   )
+  order by p.is_active desc, p.created_at asc
   limit 1;
+
+  if v_profile.id is not null and not v_profile.is_active then
+    return jsonb_build_object('ok', false, 'reason', 'inactive');
+  end if;
 
   if v_profile.id is not null then
     select c.password_hash
@@ -489,13 +494,13 @@ begin
     where c.profile_id = v_profile.id;
   end if;
 
-  -- Legacy Supabase Auth account that has not yet set a custom app_credentials hash:
+  -- Supabase Auth email accounts without a custom app_credentials hash (or not yet in profiles):
   -- delegate verification directly to supabase.auth.signInWithPassword without penalizing auth_attempts.
-  if v_profile.id is not null and v_profile.is_active and v_hash is null and position('@' in v_key) > 0 then
+  if position('@' in v_key) > 0 and (v_profile.id is null or v_hash is null) then
     return jsonb_build_object('ok', false, 'reason', 'use_supabase_auth');
   end if;
 
-  if v_profile.id is null or not v_profile.is_active or v_hash is null or crypt(p_password, v_hash) <> v_hash then
+  if v_profile.id is null or v_hash is null or crypt(p_password, v_hash) <> v_hash then
     v_next_fail := case
       when v_attempt.locked_until is not null and v_attempt.locked_until <= now() then 1
       else coalesce(v_attempt.fail_count, 0) + 1
@@ -825,6 +830,235 @@ begin
   on conflict (profile_id) do update
     set password_hash = excluded.password_hash,
         updated_at = now();
+end;
+$$;
+
+create or replace function public.sync_own_app_credential(p_new_password text)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_uid uuid;
+begin
+  v_uid := auth.uid();
+  if v_uid is null then
+    raise exception 'Authentification Supabase requise.';
+  end if;
+
+  if length(coalesce(p_new_password, '')) < 6 then
+    raise exception 'Le mot de passe doit contenir au moins 6 caractères.';
+  end if;
+
+  if not exists (select 1 from public.profiles where id = v_uid and is_active = true) then
+    raise exception 'Profil actif introuvable.';
+  end if;
+
+  insert into public.app_credentials (profile_id, password_hash, updated_at)
+  values (v_uid, crypt(p_new_password, gen_salt('bf', 10)), now())
+  on conflict (profile_id) do update
+    set password_hash = excluded.password_hash,
+        updated_at = now();
+
+  delete from public.auth_attempts
+  where attempt_key in (
+    select lower(trim(email)) from public.profiles where id = v_uid and email <> ''
+    union all
+    select lower(trim(username)) from public.profiles where id = v_uid and coalesce(username, '') <> ''
+  );
+end;
+$$;
+
+create or replace function public.service_sync_app_credential(
+  p_profile_id uuid,
+  p_password text,
+  p_revoke_sessions boolean default false
+)
+returns void
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+begin
+  if p_profile_id is null then
+    raise exception 'profile_id requis.';
+  end if;
+  if length(coalesce(p_password, '')) < 6 then
+    raise exception 'Le mot de passe doit contenir au moins 6 caractères.';
+  end if;
+  if not exists (select 1 from public.profiles where id = p_profile_id) then
+    raise exception 'Profil introuvable.';
+  end if;
+
+  insert into public.app_credentials (profile_id, password_hash, updated_at)
+  values (p_profile_id, crypt(p_password, gen_salt('bf', 10)), now())
+  on conflict (profile_id) do update
+    set password_hash = excluded.password_hash,
+        updated_at = now();
+
+  delete from public.auth_attempts
+  where attempt_key in (
+    select lower(trim(email)) from public.profiles where id = p_profile_id and email <> ''
+    union all
+    select lower(trim(username)) from public.profiles where id = p_profile_id and coalesce(username, '') <> ''
+  );
+
+  if p_revoke_sessions then
+    delete from public.app_sessions where profile_id = p_profile_id;
+    update public.app_refresh_tokens
+    set revoked_at = now()
+    where profile_id = p_profile_id
+      and revoked_at is null;
+  end if;
+end;
+$$;
+
+create or replace function public.service_find_auth_user_id_by_email(p_email text)
+returns uuid
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select id
+  from auth.users
+  where lower(trim(email)) = lower(trim(coalesce(p_email, '')))
+  limit 1;
+$$;
+
+create or replace function public.service_confirm_auth_user_email(p_user_id uuid)
+returns void
+language plpgsql
+security definer
+set search_path = public, auth
+as $$
+begin
+  update auth.users
+  set email_confirmed_at = coalesce(email_confirmed_at, now())
+  where id = p_user_id;
+end;
+$$;
+
+create or replace function public.service_list_auth_users_by_emails(p_emails text[])
+returns table (
+  id uuid,
+  email text,
+  email_confirmed_at timestamptz
+)
+language sql
+stable
+security definer
+set search_path = public, auth
+as $$
+  select u.id, u.email, u.email_confirmed_at
+  from auth.users u
+  where lower(trim(u.email)) = any(
+    select lower(trim(x)) from unnest(coalesce(p_emails, array[]::text[])) as x
+  );
+$$;
+
+create or replace function public.service_reconcile_profile_id(
+  p_old_profile_id uuid,
+  p_auth_user_id uuid
+)
+returns boolean
+language plpgsql
+security definer
+set search_path = public, auth, extensions
+as $$
+declare
+  v_old public.profiles;
+  v_cred public.app_credentials;
+  v_has_cred boolean := false;
+  v_auth_email text;
+  v_temp_username text;
+begin
+  if p_old_profile_id is null or p_auth_user_id is null or p_old_profile_id = p_auth_user_id then
+    return false;
+  end if;
+
+  select * into v_old from public.profiles where id = p_old_profile_id for update;
+  if not found then
+    return false;
+  end if;
+
+  select email into v_auth_email from auth.users where id = p_auth_user_id;
+  if not found then
+    return false;
+  end if;
+
+  if exists (select 1 from public.profiles where id = p_auth_user_id) then
+    update public.profiles
+    set username = coalesce(nullif(trim(username), ''), v_old.username),
+        full_name = coalesce(nullif(trim(full_name), ''), v_old.full_name),
+        email = coalesce(nullif(trim(email), ''), nullif(trim(v_old.email), ''), coalesce(v_auth_email, '')),
+        restaurant_id = coalesce(restaurant_id, v_old.restaurant_id),
+        is_active = is_active and v_old.is_active,
+        updated_at = now()
+    where id = p_auth_user_id;
+
+    update public.restaurants
+    set owner_id = p_auth_user_id
+    where owner_id = p_old_profile_id;
+
+    insert into public.app_credentials (profile_id, password_hash, updated_at)
+    select p_auth_user_id, c.password_hash, c.updated_at
+    from public.app_credentials c
+    where c.profile_id = p_old_profile_id
+    on conflict (profile_id) do nothing;
+
+    delete from public.profiles where id = p_old_profile_id;
+    return true;
+  end if;
+
+  select * into v_cred from public.app_credentials where profile_id = p_old_profile_id;
+  v_has_cred := found;
+
+  v_temp_username := v_old.username;
+  if v_temp_username is not null and trim(v_temp_username) <> '' then
+    update public.profiles
+    set username = '__migrating_' || p_old_profile_id::text
+    where id = p_old_profile_id;
+  end if;
+
+  insert into public.profiles (
+    id, username, full_name, email, role, restaurant_id, is_active, created_at, updated_at
+  )
+  values (
+    p_auth_user_id,
+    v_temp_username,
+    v_old.full_name,
+    coalesce(nullif(trim(v_old.email), ''), coalesce(v_auth_email, '')),
+    v_old.role,
+    v_old.restaurant_id,
+    v_old.is_active,
+    v_old.created_at,
+    now()
+  );
+
+  update public.restaurants
+  set owner_id = p_auth_user_id
+  where owner_id = p_old_profile_id;
+
+  if v_has_cred then
+    insert into public.app_credentials (profile_id, password_hash, updated_at)
+    values (p_auth_user_id, v_cred.password_hash, v_cred.updated_at)
+    on conflict (profile_id) do update
+      set password_hash = excluded.password_hash,
+          updated_at = excluded.updated_at;
+  end if;
+
+  update public.app_sessions
+  set profile_id = p_auth_user_id
+  where profile_id = p_old_profile_id;
+
+  update public.app_refresh_tokens
+  set profile_id = p_auth_user_id
+  where profile_id = p_old_profile_id;
+
+  delete from public.profiles where id = p_old_profile_id;
+  return true;
 end;
 $$;
 
@@ -1525,6 +1759,18 @@ grant execute on function public.manage_delete_menu_item(text, text) to anon, au
 grant execute on function public.manage_toggle_item_availability(text, boolean, text) to anon, authenticated;
 grant execute on function public.manage_upsert_category(jsonb, text) to anon, authenticated;
 grant execute on function public.manage_delete_category(text, text) to anon, authenticated;
+revoke all on function public.sync_own_app_credential(text) from public, anon;
+grant execute on function public.sync_own_app_credential(text) to authenticated;
+revoke all on function public.service_sync_app_credential(uuid, text, boolean) from public, anon, authenticated;
+grant execute on function public.service_sync_app_credential(uuid, text, boolean) to service_role;
+revoke all on function public.service_find_auth_user_id_by_email(text) from public, anon, authenticated;
+grant execute on function public.service_find_auth_user_id_by_email(text) to service_role;
+revoke all on function public.service_confirm_auth_user_email(uuid) from public, anon, authenticated;
+grant execute on function public.service_confirm_auth_user_email(uuid) to service_role;
+revoke all on function public.service_list_auth_users_by_emails(text[]) from public, anon, authenticated;
+grant execute on function public.service_list_auth_users_by_emails(text[]) to service_role;
+revoke all on function public.service_reconcile_profile_id(uuid, uuid) from public, anon, authenticated;
+grant execute on function public.service_reconcile_profile_id(uuid, uuid) to service_role;
 
 -- RLS POLICIES: RESTAURANTS
 drop policy if exists "Public can read active restaurants" on public.restaurants;

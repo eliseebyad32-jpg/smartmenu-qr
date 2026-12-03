@@ -20,6 +20,7 @@ import {
 import { uploadAssetToLocalServer } from '../../services/syncService';
 import { Category, MenuItem, Restaurant } from '../../types/menu';
 import { isSafeRasterDataUrl, readAndOptimizeImageBlob } from '../../utils/imageUpload';
+import { getScopedCategoriesForRestaurant } from '../../utils/menuCategories';
 import { CulinaryImage } from '../CulinaryImage';
 
 interface ProductManagerProps {
@@ -61,11 +62,8 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
   const [uploadingPhoto, setUploadingPhoto] = useState(false);
 
   const scopedCategories = useMemo(
-    () =>
-      categories
-        .filter((c) => !c.restaurantId || c.restaurantId === restaurant.id)
-        .sort((a, b) => a.order - b.order),
-    [categories, restaurant.id]
+    () => getScopedCategoriesForRestaurant(categories, restaurant.id, items),
+    [categories, restaurant.id, items]
   );
 
   const scopedItems = useMemo(() => {

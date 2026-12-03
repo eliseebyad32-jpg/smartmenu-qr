@@ -21,6 +21,7 @@ import {
 } from './data/seedData';
 import {
   getLastConsultedRestaurant,
+  removeConsultedRestaurant,
   resetMediaPrefetchState,
   scheduleRestaurantMediaCaching,
 } from './services/offlineMediaCache';
@@ -70,12 +71,26 @@ import {
   updateLocalServerUser,
   updateOwnLocalCredentials,
 } from './services/syncService';
+import type { LegacyReconciliationSummary } from './services/supabaseData';
 import { AppView, Category, MenuItem, PlatformUser, Restaurant } from './types/menu';
+import { getScopedCategoriesForRestaurant } from './utils/menuCategories';
+import { isTiptopLoungeTheme, TIPTOP_DEFAULT_HERO_IMAGE } from './utils/restaurantTheme';
 
 function isSupabaseEnvConfigured(): boolean {
   const rawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
   const rawKey = (import.meta.env.VITE_SUPABASE_ANON_KEY as string | undefined)?.trim();
   return Boolean(rawUrl && rawKey && rawUrl.startsWith('http') && rawKey.length > 20);
+}
+
+function extractErrorMessage(err: unknown, fallback: string): string {
+  if (err instanceof Error && err.message.trim()) {
+    return err.message.trim();
+  }
+  if (err && typeof err === 'object' && 'message' in err) {
+    const raw = String((err as { message?: unknown }).message || '').trim();
+    if (raw) return raw;
+  }
+  return fallback;
 }
 
 let supabaseDataModulePromise: Promise<typeof import('./services/supabaseData')> | null = null;
@@ -168,7 +183,7 @@ function getInitialRestaurantSlug(): string | null {
 
 function SmartMenuShell() {
   const { language, t, formatFC } = useLanguage();
-  const { getCart } = useCart();
+  const { getCart, clearCart } = useCart();
   const { showToast } = useToast();
 
   const supabaseEnabled = isSupabaseEnvConfigured();
@@ -981,7 +996,7 @@ function SmartMenuShell() {
     : [];
 
   const restaurantCategories = activeRestaurant
-    ? categories.filter((c) => !c.restaurantId || c.restaurantId === activeRestaurant.id)
+    ? getScopedCategoriesForRestaurant(categories, activeRestaurant.id, restaurantDishes)
     : [];
 
   const currentCart = activeRestaurant ? getCart(activeRestaurant.id) : { items: [], orderNotes: '' };
@@ -1001,8 +1016,11 @@ function SmartMenuShell() {
         ? `SMARTMENU QR — ${activeRestaurant.name}`
         : `SMARTMENU QR — ${activeRestaurant.name} (Menu)`;
 
-    if (activeRestaurant.heroImage && typeof document !== 'undefined') {
-      const heroUrl = resolvePreferredImageUrl(activeRestaurant.heroImage, 'hero');
+    const effectiveHeroImage =
+      activeRestaurant.heroImage ||
+      (isTiptopLoungeTheme(activeRestaurant) ? TIPTOP_DEFAULT_HERO_IMAGE : '');
+    if (effectiveHeroImage && typeof document !== 'undefined') {
+      const heroUrl = resolvePreferredImageUrl(effectiveHeroImage, 'hero');
       if (heroUrl) {
         let link = document.head.querySelector<HTMLLinkElement>('link[data-hero-preload="true"]');
         if (!link) {
@@ -1297,6 +1315,15 @@ function SmartMenuShell() {
     };
 
     if (isSupabaseEnvConfigured()) {
+      const cleanOwnerEmail = (payload.ownerEmail || '').trim().toLowerCase();
+      if (!cleanOwnerEmail || !cleanOwnerEmail.includes('@')) {
+        showToast(t.pro.emailRequiredForAuth, 'error');
+        return false;
+      }
+      if (payload.ownerPassword.length < 6) {
+        showToast(t.auth.passwordTooShortAuth, 'error');
+        return false;
+      }
       try {
         const sb = await loadSupabaseData();
         const createdRest = await sb.upsertRestaurantInSupabase(newRest, true);
@@ -1304,7 +1331,7 @@ function SmartMenuShell() {
         try {
           const createdOwner = await sb.createOwnerAccountInSupabase({
             name: payload.ownerName,
-            email: payload.ownerEmail,
+            email: cleanOwnerEmail,
             username: payload.ownerUsername,
             password: payload.ownerPassword,
             restaurantId: createdRest.id,
@@ -1312,14 +1339,14 @@ function SmartMenuShell() {
           await sb.upsertRestaurantInSupabase({ ...createdRest, ownerId: createdOwner.id }, false);
         } catch (err) {
           ownerFailed = true;
-          showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+          showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         }
         sb.invalidateSupabaseCatalogCache();
         await refreshFromSupabase(true);
         setActiveRestaurantId(createdRest.id);
         return !ownerFailed;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         return false;
       }
     }
@@ -1469,18 +1496,81 @@ function SmartMenuShell() {
       throw err;
     }
 
-    const nextRestaurants = restaurants.filter((r) => r.id !== restaurantId);
-    const nextCategories = categories.filter((c) => c.restaurantId !== restaurantId);
-    const nextItems = menuItems.filter((m) => m.restaurantId !== restaurantId);
-    const nextUsers = users.map((u) =>
+    const currentRestaurants = restaurantsRef.current;
+    const currentCategories = categoriesRef.current;
+    const currentMenuItems = menuItemsRef.current;
+    const currentUsers = usersRef.current;
+
+    const deletedCategoryIds = new Set(
+      currentCategories.filter((c) => c.restaurantId === restaurantId).map((c) => c.id)
+    );
+    const deletedItemIds = new Set(
+      currentMenuItems.filter((m) => m.restaurantId === restaurantId).map((m) => m.id)
+    );
+
+    const nextRestaurants = currentRestaurants.filter((r) => r.id !== restaurantId);
+    const nextCategories = currentCategories.filter((c) => c.restaurantId !== restaurantId);
+    const nextItems = currentMenuItems.filter((m) => m.restaurantId !== restaurantId);
+    const nextUsers = currentUsers.map((u) =>
       u.assignedRestaurantId === restaurantId ? { ...u, assignedRestaurantId: null } : u
     );
+
+    const finalizeLocalCleanup = () => {
+      removeConsultedRestaurant(restaurantId);
+      clearCart(restaurantId);
+      if (openQrSnapshot?.id === restaurantId) {
+        handleCloseQr();
+      }
+      if (activeRestaurantIdRef.current === restaurantId) {
+        const fallback = nextRestaurants[0];
+        if (fallback) {
+          setActiveRestaurantId(fallback.id);
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.set('restaurant', fallback.slug);
+            window.history.replaceState({}, '', url.toString());
+          }
+        } else {
+          setActiveRestaurantId('');
+          if (typeof window !== 'undefined') {
+            const url = new URL(window.location.href);
+            url.searchParams.delete('restaurant');
+            window.history.replaceState({}, '', url.toString());
+          }
+        }
+      }
+    };
+
+    const pruneDeletedRestaurantOutbox = async () => {
+      const existingOutbox = await loadOutbox();
+      if (existingOutbox.length === 0) return;
+      const filteredOutbox = existingOutbox.filter((mut) => {
+        if (mut.entityType === 'restaurant' && mut.entityId === restaurantId) return false;
+        if (mut.entityType === 'category' && mut.entityId && deletedCategoryIds.has(mut.entityId)) {
+          return false;
+        }
+        if (mut.entityType === 'menu_item' && mut.entityId && deletedItemIds.has(mut.entityId)) {
+          return false;
+        }
+        const payloadObj =
+          mut.payload && typeof mut.payload === 'object'
+            ? (mut.payload as { restaurantId?: string })
+            : null;
+        if (payloadObj?.restaurantId === restaurantId) return false;
+        return true;
+      });
+      if (filteredOutbox.length !== existingOutbox.length) {
+        await replaceOutbox(filteredOutbox);
+        setPendingCount(filteredOutbox.length);
+      }
+    };
 
     if (isSupabaseEnvConfigured()) {
       try {
         const sb = await loadSupabaseData();
         await sb.deleteRestaurantInSupabase(restaurantId);
         sb.invalidateSupabaseCatalogCache();
+        await pruneDeletedRestaurantOutbox();
         await persistLocal(
           'delete_restaurant',
           nextRestaurants,
@@ -1489,16 +1579,21 @@ function SmartMenuShell() {
           nextUsers,
           true
         );
-        if (openQrSnapshot?.id === restaurantId) {
-          handleCloseQr();
-        }
-        if (activeRestaurantId === restaurantId && nextRestaurants[0]) {
-          setActiveRestaurantId(nextRestaurants[0].id);
-        }
+        finalizeLocalCleanup();
+        await refreshFromSupabase(true);
         return true;
-      } catch {
-        showToast(t.toast.supabaseError, 'error');
+      } catch (err) {
+        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         return false;
+      }
+    }
+
+    if (localServerActiveRef.current) {
+      const affectedOwners = currentUsers.filter(
+        (u) => u.role === 'restaurateur' && u.assignedRestaurantId === restaurantId
+      );
+      for (const owner of affectedOwners) {
+        await reassignLocalServerOwner(owner.id, null).catch(() => null);
       }
     }
 
@@ -1509,12 +1604,7 @@ function SmartMenuShell() {
       nextItems,
       nextUsers
     );
-    if (openQrSnapshot?.id === restaurantId) {
-      handleCloseQr();
-    }
-    if (activeRestaurantId === restaurantId && nextRestaurants[0]) {
-      setActiveRestaurantId(nextRestaurants[0].id);
-    }
+    finalizeLocalCleanup();
     return true;
   };
 
@@ -1540,17 +1630,21 @@ function SmartMenuShell() {
         const sb = await loadSupabaseData();
         const created = await sb.createOwnerAccountInSupabase(payload);
         sb.invalidateSupabaseCatalogCache();
+        const nextRestaurants = restaurantsRef.current.map((r) =>
+          r.id === payload.restaurantId && !r.ownerId ? { ...r, ownerId: created.id } : r
+        );
+        const nextUsers = [...usersRef.current.filter((u) => u.id !== created.id), created];
         await persistLocal(
           'create_owner',
-          restaurants,
-          categories,
-          menuItems,
-          [...users, created],
+          nextRestaurants,
+          categoriesRef.current,
+          menuItemsRef.current,
+          nextUsers,
           true
         );
         return true;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         return false;
       }
     }
@@ -1595,7 +1689,7 @@ function SmartMenuShell() {
         await persistLocal('update_owner_profile', restaurants, categories, menuItems, nextUsers, true);
         return updated;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         return null;
       }
     }
@@ -1712,18 +1806,26 @@ function SmartMenuShell() {
       throw err;
     }
 
-    if (newPassword.length < 4) {
-      showToast(t.auth.passwordTooShort, 'error');
+    const minLen = isSupabaseEnvConfigured() ? 6 : 4;
+    if (newPassword.length < minLen) {
+      showToast(
+        isSupabaseEnvConfigured() ? t.auth.passwordTooShortAuth : t.auth.passwordTooShort,
+        'error'
+      );
       return false;
     }
 
     if (isSupabaseEnvConfigured()) {
       try {
         const sb = await loadSupabaseData();
-        await sb.resetUserPasswordInSupabase(userId, newPassword);
+        const res = await sb.resetUserPasswordInSupabase(userId, newPassword);
+        if (res?.userId && res.userId !== userId) {
+          sb.invalidateSupabaseCatalogCache();
+          await refreshFromSupabase(true);
+        }
         return true;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         return false;
       }
     }
@@ -1769,7 +1871,7 @@ function SmartMenuShell() {
         });
         return updated;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         return null;
       }
     }
@@ -1802,8 +1904,12 @@ function SmartMenuShell() {
       throw err;
     }
 
-    if (newPassword.length < 4) {
-      showToast(t.auth.passwordTooShort, 'error');
+    const minLen = isSupabaseEnvConfigured() ? 6 : 4;
+    if (newPassword.length < minLen) {
+      showToast(
+        isSupabaseEnvConfigured() ? t.auth.passwordTooShortAuth : t.auth.passwordTooShort,
+        'error'
+      );
       return false;
     }
 
@@ -1813,7 +1919,7 @@ function SmartMenuShell() {
         await sb.changeOwnSupabasePassword(currentPassword, newPassword);
         return true;
       } catch (err) {
-        showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
         return false;
       }
     }
@@ -1829,6 +1935,31 @@ function SmartMenuShell() {
 
     showToast(t.auth.noBackendBody, 'error');
     return false;
+  };
+
+  const handleReconcileLegacyAccounts = async (): Promise<LegacyReconciliationSummary | null> => {
+    try {
+      assertAuthorized(canManageAccounts(currentProUserRef.current));
+    } catch (err) {
+      if (err instanceof PermissionError) {
+        showToast(t.toast.permissionDenied, 'error');
+        return null;
+      }
+      throw err;
+    }
+
+    if (!isSupabaseEnvConfigured()) return null;
+    try {
+      const sb = await loadSupabaseData();
+      const summary = await sb.reconcileLegacyRestaurateursInSupabase();
+      sb.invalidateSupabaseCatalogCache();
+      await refreshFromSupabase(true);
+      showToast(t.pro.reconcileSuccess);
+      return summary;
+    } catch (err) {
+      showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
+      return null;
+    }
   };
 
   const handleSaveMenuItem = async (item: MenuItem, isNew: boolean) => {
@@ -2139,10 +2270,20 @@ function SmartMenuShell() {
     await persistLocal('delete_category', restaurants, nextCategories, menuItems, users);
   };
 
+  const isCustomerLoungeTheme =
+    activeView === 'customer' && isTiptopLoungeTheme(activeRestaurant);
+
   return (
-    <div className="min-h-screen bg-[#09090B] text-zinc-100 flex flex-col">
+    <div
+      className={
+        isCustomerLoungeTheme
+          ? 'min-h-screen bg-[#D6C5A2] text-[#263D35] theme-tiptop-lounge flex flex-col'
+          : 'min-h-screen bg-[#09090B] text-zinc-100 flex flex-col'
+      }
+    >
       <Navbar
         activeView={activeView}
+        loungeTheme={isCustomerLoungeTheme}
         onNavigateView={(view, target) => {
           setShowConnectPortal(false);
           handleNavigateView(view, target);
@@ -2419,6 +2560,7 @@ function SmartMenuShell() {
             onResetUserPassword={handleResetUserPassword}
             onUpdateOwnCredentials={handleUpdateOwnCredentials}
             onChangeOwnPassword={handleChangeOwnPassword}
+            onReconcileLegacyAccounts={handleReconcileLegacyAccounts}
             onSaveMenuItem={handleSaveMenuItem}
             onDeleteMenuItem={handleDeleteMenuItem}
             onToggleAvailability={handleToggleAvailability}
@@ -2429,6 +2571,9 @@ function SmartMenuShell() {
             onOpenCustomerMenu={(id) => {
               handleSelectRestaurant(id);
               handleNavigateView('customer', 'top');
+              if (isSupabaseEnvConfigured()) {
+                void refreshFromSupabase(true);
+              }
             }}
             onRefreshCloud={() => refreshFromSupabase(true)}
             onAuthSessionChanged={async (user) => {
@@ -2482,15 +2627,23 @@ function SmartMenuShell() {
         </Suspense>
       )}
 
-      <Footer onNavigateView={handleNavigateView} />
+      <Footer loungeTheme={isCustomerLoungeTheme} onNavigateView={handleNavigateView} />
 
       {/* Compact Floating Cart Button on Customer View */}
       {activeView === 'customer' && activeRestaurant && activeRestaurant.isActive && (
         <button
           type="button"
           onClick={() => setCartOpen(true)}
-          style={{ backgroundColor: activeRestaurant.primaryColor || '#DC2626' }}
-          className="fixed bottom-4 right-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl text-white shadow-2xl hover:brightness-110 transition cursor-pointer print:hidden"
+          style={
+            isCustomerLoungeTheme
+              ? undefined
+              : { backgroundColor: activeRestaurant.primaryColor || '#DC2626' }
+          }
+          className={
+            isCustomerLoungeTheme
+              ? 'fixed bottom-4 right-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] border border-[#71877D]/60 text-[#F0E5D0] shadow-2xl transition cursor-pointer print:hidden'
+              : 'fixed bottom-4 right-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl text-white shadow-2xl hover:brightness-110 transition cursor-pointer print:hidden'
+          }
         >
           <ShoppingBag className="w-4 h-4 shrink-0" aria-hidden="true" />
           <span className="text-sm font-semibold whitespace-nowrap">
@@ -2498,7 +2651,11 @@ function SmartMenuShell() {
             {cartCount > 0 ? ` (${cartCount})` : ''}
           </span>
           {cartCount > 0 && (
-            <span className="font-mono text-xs bg-black/30 px-2 py-0.5 rounded-md tabular-nums">
+            <span
+              className={`font-mono text-xs px-2 py-0.5 rounded-md tabular-nums ${
+                isCustomerLoungeTheme ? 'bg-[#D6C5A2]/25 text-[#F0E5D0]' : 'bg-black/30'
+              }`}
+            >
               {formatFC(cartTotalFC)}
             </span>
           )}
@@ -2540,6 +2697,7 @@ function SmartMenuShell() {
         autoRetrying={Boolean(autoRetryAt && !retryStoppedPermanent && syncStatus !== 'offline')}
         conflictItems={conflictDetails}
         lastSyncedAt={lastSyncedAt}
+        loungeTheme={isCustomerLoungeTheme}
         onSyncNow={() => {
           setRetryStoppedPermanent(false);
           setAutoRetryAt(null);

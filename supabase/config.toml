@@ -1,0 +1,7 @@
+# Configuration Supabase CLI & Edge Functions — SMARTMENU QR
+project_id = "zipqmeujqvmlvbqwocpw"
+
+[functions.manage-restaurateur-auth]
+# La vérification stricte du rôle Super Admin (JWT Supabase Auth ou x-app-session-token)
+# est effectuée côté serveur à l'intérieur de la fonction avec service_role.
+verify_jwt = false

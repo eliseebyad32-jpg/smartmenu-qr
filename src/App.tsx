@@ -1464,13 +1464,13 @@ function SmartMenuShell() {
     ownerEmail?: string;
     ownerUsername: string;
     ownerPassword: string;
-  }): Promise<boolean> => {
+  }): Promise<boolean | { ok: boolean; error?: string }> => {
     try {
       assertAuthorized(canCreateRestaurant(currentProUserRef.current));
     } catch (err) {
       if (err instanceof PermissionError) {
         showToast(t.toast.permissionDenied, 'error');
-        return false;
+        return { ok: false, error: t.toast.permissionDenied };
       }
       throw err;
     }
@@ -1518,16 +1518,16 @@ function SmartMenuShell() {
       const cleanOwnerEmail = (payload.ownerEmail || '').trim().toLowerCase();
       if (!cleanOwnerEmail || !cleanOwnerEmail.includes('@')) {
         showToast(t.pro.emailRequiredForAuth, 'error');
-        return false;
+        return { ok: false, error: t.pro.emailRequiredForAuth };
       }
       if (payload.ownerPassword.length < 6) {
         showToast(t.auth.passwordTooShortAuth, 'error');
-        return false;
+        return { ok: false, error: t.auth.passwordTooShortAuth };
       }
       try {
         const sb = await loadSupabaseData();
         const createdRest = await sb.upsertRestaurantInSupabase(newRest, true);
-        let ownerFailed = false;
+        let ownerError: string | undefined;
         try {
           const createdOwner = await sb.createOwnerAccountInSupabase({
             name: payload.ownerName,
@@ -1538,16 +1538,17 @@ function SmartMenuShell() {
           });
           await sb.upsertRestaurantInSupabase({ ...createdRest, ownerId: createdOwner.id }, false);
         } catch (err) {
-          ownerFailed = true;
-          showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
+          ownerError = extractErrorMessage(err, t.toast.supabaseError);
+          showToast(ownerError, 'error');
         }
         sb.invalidateSupabaseCatalogCache();
         await refreshFromSupabase(true);
         setActiveRestaurantId(createdRest.id);
-        return !ownerFailed;
+        return ownerError ? { ok: false, error: ownerError } : { ok: true };
       } catch (err) {
-        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
-        return false;
+        const message = extractErrorMessage(err, t.toast.supabaseError);
+        showToast(message, 'error');
+        return { ok: false, error: message };
       }
     }
 
@@ -1560,8 +1561,9 @@ function SmartMenuShell() {
         restaurantId: restId,
       });
       if (!ownerRes.ok || !ownerRes.user) {
-        showToast(ownerRes.error || t.toast.supabaseError, 'error');
-        return false;
+        const message = ownerRes.error || t.toast.supabaseError;
+        showToast(message, 'error');
+        return { ok: false, error: message };
       }
       const nextRest: Restaurant = { ...newRest, ownerId: ownerRes.user.id };
       await persistLocal(
@@ -1572,11 +1574,11 @@ function SmartMenuShell() {
         [...users, ownerRes.user]
       );
       handleSelectRestaurant(restId);
-      return true;
+      return { ok: true };
     }
 
     showToast(t.auth.noBackendBody, 'error');
-    return false;
+    return { ok: false, error: t.auth.noBackendBody };
   };
 
   const handleUpdateRestaurant = async (updated: Restaurant) => {
@@ -1819,13 +1821,13 @@ function SmartMenuShell() {
     username: string;
     password: string;
     restaurantId: string;
-  }): Promise<boolean> => {
+  }): Promise<boolean | { ok: boolean; error?: string }> => {
     try {
       assertAuthorized(canManageAccounts(currentProUserRef.current));
     } catch (err) {
       if (err instanceof PermissionError) {
         showToast(t.toast.permissionDenied, 'error');
-        return false;
+        return { ok: false, error: t.toast.permissionDenied };
       }
       throw err;
     }
@@ -1835,10 +1837,15 @@ function SmartMenuShell() {
         const sb = await loadSupabaseData();
         const created = await sb.createOwnerAccountInSupabase(payload);
         sb.invalidateSupabaseCatalogCache();
-        const nextRestaurants = restaurantsRef.current.map((r) =>
-          r.id === payload.restaurantId && !r.ownerId ? { ...r, ownerId: created.id } : r
-        );
-        const nextUsers = [...usersRef.current.filter((u) => u.id !== created.id), created];
+        const currentUsers = usersRef.current;
+        const nextRestaurants = restaurantsRef.current.map((r) => {
+          if (r.id !== payload.restaurantId) return r;
+          const activeOwnerExists = Boolean(
+            r.ownerId && currentUsers.some((u) => u.id === r.ownerId && u.isActive)
+          );
+          return !r.ownerId || !activeOwnerExists ? { ...r, ownerId: created.id } : r;
+        });
+        const nextUsers = [...currentUsers.filter((u) => u.id !== created.id), created];
         await persistLocal(
           'create_owner',
           nextRestaurants,
@@ -1847,25 +1854,28 @@ function SmartMenuShell() {
           nextUsers,
           true
         );
-        return true;
+        await refreshFromSupabase(true).catch(() => null);
+        return { ok: true };
       } catch (err) {
-        showToast(extractErrorMessage(err, t.toast.supabaseError), 'error');
-        return false;
+        const message = extractErrorMessage(err, t.toast.supabaseError);
+        showToast(message, 'error');
+        return { ok: false, error: message };
       }
     }
 
     if (localServerActiveRef.current) {
       const res = await createLocalServerOwner(payload);
       if (!res.ok || !res.user) {
-        showToast(res.error || t.toast.supabaseError, 'error');
-        return false;
+        const message = res.error || t.toast.supabaseError;
+        showToast(message, 'error');
+        return { ok: false, error: message };
       }
       setUsers((prev) => [...prev, res.user!]);
-      return true;
+      return { ok: true };
     }
 
     showToast(t.auth.noBackendBody, 'error');
-    return false;
+    return { ok: false, error: t.auth.noBackendBody };
   };
 
   const handleUpdateOwnerProfile = async (payload: {

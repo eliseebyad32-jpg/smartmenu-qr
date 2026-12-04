@@ -765,6 +765,7 @@ export async function signInWithSupabase(
         if (!mapped.isActive) {
           return { user: null, reason: 'inactive' };
         }
+        await supabase.auth.signOut().catch(() => null);
         memorySupabaseSessionToken = res.token;
         if (res.refresh_token) {
           await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
@@ -822,6 +823,7 @@ export async function signInWithSupabase(
       if (!mapped.isActive) {
         return { user: null, reason: 'inactive' };
       }
+      await supabase.auth.signOut().catch(() => null);
       memorySupabaseSessionToken = res.token;
       if (res.refresh_token) {
         await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
@@ -1103,48 +1105,85 @@ async function invokeManageRestaurateurEdgeFunction<T extends { ok?: boolean; er
     throw new Error('Supabase not configured');
   }
 
-  const { data: sessionRes } = await supabase.auth.getSession();
-  const accessToken = sessionRes.session?.access_token;
+  const getValidSupabaseAccessToken = async (forceRefresh = false): Promise<string | null> => {
+    if (forceRefresh) {
+      const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+      if (!refreshErr && refreshed.session?.access_token) {
+        return refreshed.session.access_token;
+      }
+      return null;
+    }
+
+    const { data: sessionRes } = await supabase.auth.getSession();
+    const session = sessionRes.session;
+    if (!session?.access_token) return null;
+
+    const nowSeconds = Math.floor(Date.now() / 1000);
+    const expiresAt = session.expires_at ?? 0;
+    if (expiresAt > 0 && expiresAt - nowSeconds < 60) {
+      const { data: refreshed, error: refreshErr } = await supabase.auth.refreshSession();
+      if (!refreshErr && refreshed.session?.access_token) {
+        return refreshed.session.access_token;
+      }
+    }
+    return session.access_token;
+  };
+
+  let accessToken = memorySupabaseSessionToken ? null : await getValidSupabaseAccessToken(false);
   if (!accessToken && !memorySupabaseSessionToken) {
     throw new Error('Session Super Admin expirée ou manquante. Reconnectez-vous.');
   }
 
-  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
-  const timer = controller ? globalThis.setTimeout(() => controller.abort(), 12_000) : null;
+  const callEdge = async (bearer: string): Promise<Response> => {
+    const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+    const timer = controller ? globalThis.setTimeout(() => controller.abort(), 12_000) : null;
+    try {
+      return await fetch(`${config.url}/functions/v1/manage-restaurateur-auth`, {
+        method: 'POST',
+        headers: {
+          apikey: config.anonKey,
+          Authorization: `Bearer ${bearer}`,
+          'Content-Type': 'application/json',
+          ...(memorySupabaseSessionToken ? { 'x-app-session-token': memorySupabaseSessionToken } : {}),
+        },
+        body: JSON.stringify(payload),
+        cache: 'no-store',
+        ...(controller ? { signal: controller.signal } : {}),
+      });
+    } catch {
+      const err = new Error(
+        'Impossible de joindre l’Edge Function Supabase (manage-restaurateur-auth). Vérifiez votre connexion et le déploiement de la fonction.'
+      ) as EdgeFunctionError;
+      err.notDeployed = true;
+      throw err;
+    } finally {
+      if (timer !== null) globalThis.clearTimeout(timer);
+    }
+  };
 
-  let res: Response;
-  try {
-    res = await fetch(`${config.url}/functions/v1/manage-restaurateur-auth`, {
-      method: 'POST',
-      headers: {
-        apikey: config.anonKey,
-        Authorization: `Bearer ${accessToken || config.anonKey}`,
-        'Content-Type': 'application/json',
-        ...(memorySupabaseSessionToken ? { 'x-app-session-token': memorySupabaseSessionToken } : {}),
-      },
-      body: JSON.stringify(payload),
-      cache: 'no-store',
-      ...(controller ? { signal: controller.signal } : {}),
-    });
-  } catch {
-    const err = new Error(
-      'Impossible de joindre l’Edge Function Supabase (manage-restaurateur-auth). Vérifiez votre connexion et le déploiement de la fonction.'
-    ) as EdgeFunctionError;
-    err.notDeployed = true;
-    throw err;
-  } finally {
-    if (timer !== null) globalThis.clearTimeout(timer);
+  let res = await callEdge(accessToken || config.anonKey);
+  if (res.status === 401 && accessToken) {
+    const refreshedToken = await getValidSupabaseAccessToken(true);
+    if (refreshedToken) {
+      accessToken = refreshedToken;
+      res = await callEdge(refreshedToken);
+    }
   }
 
-  const parsed = (await res.json().catch(() => ({}))) as T & { message?: string };
+  const parsed = (await res.json().catch(() => ({}))) as T & { message?: string; code?: string };
   if (!res.ok || parsed.ok === false) {
     const isMissing = res.status === 404;
-    const message =
-      parsed.error ||
-      parsed.message ||
-      (isMissing
-        ? 'L’Edge Function manage-restaurateur-auth n’est pas encore déployée sur votre projet Supabase.'
-        : `Erreur Edge Function (HTTP ${res.status}).`);
+    const isGatewayJwtRejection =
+      res.status === 401 &&
+      (parsed.code === 'UNAUTHORIZED_ASYMMETRIC_JWT' ||
+        String(parsed.message || '').toLowerCase().includes('invalid jwt'));
+    const message = isGatewayJwtRejection
+      ? 'L’Edge Function manage-restaurateur-auth rejette le jeton JWT (Verify JWT activé dans Supabase). Ouvrez le Dashboard Supabase → Edge Functions → manage-restaurateur-auth → Settings/Details et désactivez « Verify JWT with legacy secret », puis réessayez.'
+      : parsed.error ||
+        parsed.message ||
+        (isMissing
+          ? 'L’Edge Function manage-restaurateur-auth n’est pas encore déployée sur votre projet Supabase.'
+          : `Erreur Edge Function (HTTP ${res.status}).`);
     const err = new Error(message) as EdgeFunctionError;
     err.status = res.status;
     err.notDeployed = isMissing;

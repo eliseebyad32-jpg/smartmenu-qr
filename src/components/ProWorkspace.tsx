@@ -72,7 +72,7 @@ interface ProWorkspaceProps {
     ownerEmail?: string;
     ownerUsername: string;
     ownerPassword: string;
-  }) => Promise<boolean> | boolean | void;
+  }) => Promise<boolean | { ok: boolean; error?: string }> | boolean | void;
   onUpdateRestaurant: (restaurant: Restaurant) => void;
   onToggleRestaurantStatus: (restaurantId: string) => void;
   onDeleteRestaurant: (restaurantId: string) => Promise<boolean> | boolean | void;
@@ -82,7 +82,7 @@ interface ProWorkspaceProps {
     username: string;
     password: string;
     restaurantId: string;
-  }) => Promise<boolean> | boolean | void;
+  }) => Promise<boolean | { ok: boolean; error?: string }> | boolean | void;
   onUpdateOwnerProfile: (payload: {
     userId: string;
     username: string;

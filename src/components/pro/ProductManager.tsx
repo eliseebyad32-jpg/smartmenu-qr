@@ -84,7 +84,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
     setEditingItem({
       id: `item-${Date.now().toString(36)}`,
       restaurantId: restaurant.id,
-      categoryId: scopedCategories[0]?.id ?? 'smash-burgers',
+      categoryId: scopedCategories[0]?.id ?? '',
       name: { fr: '', en: '' },
       description: { fr: '', en: '' },
       ingredients: { fr: '', en: '' },
@@ -155,6 +155,7 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
     e.preventDefault();
     if (!editingItem) return;
     if (
+      !editingItem.categoryId ||
       !editingItem.name.fr.trim() ||
       !editingItem.name.en.trim() ||
       !editingItem.description.fr.trim() ||
@@ -515,10 +516,14 @@ export const ProductManager: React.FC<ProductManagerProps> = ({
                 {t.pro.category}
               </label>
               <select
+                required
                 value={editingItem.categoryId}
                 onChange={(e) => setEditingItem({ ...editingItem, categoryId: e.target.value })}
                 className="w-full min-h-[42px] px-3 rounded-lg bg-[#141418] border border-zinc-700 text-sm text-white"
               >
+                {scopedCategories.length === 0 && (
+                  <option value="">{t.pro.addCategory}</option>
+                )}
                 {scopedCategories.map((cat) => (
                   <option key={cat.id} value={cat.id}>
                     {pick(cat.name)}

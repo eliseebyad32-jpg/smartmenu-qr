@@ -3,15 +3,15 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>SMARTMENU QR — RocoMamas Lubumbashi (Démo)</title>
+    <title>SMARTMENU QR — Menu Numérique &amp; Commande à Table</title>
     <meta
       name="description"
-      content="Plateforme de menus numériques par QR code multi-restaurants. Démonstration commerciale indépendante RocoMamas Lubumbashi en français et anglais."
+      content="Plateforme de menus numériques par QR code multi-restaurants en français et anglais, accessible en ligne et hors ligne."
     />
-    <meta property="og:title" content="SMARTMENU QR — Menu Numérique & QR Code" />
+    <meta property="og:title" content="SMARTMENU QR — Menu Numérique &amp; QR Code" />
     <meta
       property="og:description"
-      content="Découvrez notre démonstration RocoMamas Lubumbashi sur SMARTMENU QR : burgers smashés, ribs, ailes et boissons, disponible en ligne et hors ligne."
+      content="Consultez instantanément le menu numérique de votre restaurant par QR code, en français ou en anglais, même avec une connexion instable ou hors ligne."
     />
     <meta property="og:type" content="website" />
     <meta name="twitter:card" content="summary_large_image" />
@@ -22,6 +22,44 @@
     <meta name="apple-mobile-web-app-title" content="SMARTMENU QR" />
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <script>
+      (function () {
+        try {
+          var params = new URLSearchParams(window.location.search);
+          var slug = (params.get('restaurant') || '').trim().toLowerCase();
+          var isPro = params.get('view') === 'pro' || window.location.hash.indexOf('type=recovery') !== -1;
+          if (isPro) return;
+          var venue = null;
+          if (slug) {
+            var rawVenue = window.localStorage.getItem('smartmenu_qr_venue_v1:' + slug);
+            if (rawVenue) {
+              var parsed = JSON.parse(rawVenue);
+              if (parsed && parsed.restaurant) venue = parsed.restaurant;
+            }
+          }
+          var primary = venue && venue.primaryColor ? String(venue.primaryColor).toUpperCase() : '';
+          var secondary = venue && venue.secondaryColor ? String(venue.secondaryColor).toUpperCase() : '';
+          var isTiptop =
+            slug.indexOf('tiptop-') === 0 ||
+            (primary === '#263D35' && (secondary === '#71877D' || secondary === '#D6C5A2'));
+          if (isTiptop) {
+            var root = document.documentElement;
+            root.classList.remove('dark');
+            root.classList.add('theme-tiptop-lounge');
+            root.style.setProperty('--sm-boot-bg', '#D6C5A2');
+            root.style.setProperty('--sm-boot-fg', '#263D35');
+            root.style.backgroundColor = '#D6C5A2';
+            root.style.color = '#263D35';
+            var themeMeta = document.querySelector('meta[name="theme-color"]');
+            if (themeMeta) themeMeta.setAttribute('content', '#263D35');
+            document.title = 'SMARTMENU QR — ' + ((venue && venue.name) || 'TIPTOP Restaurant & Lounge');
+          } else if (venue && venue.name) {
+            document.title = 'SMARTMENU QR — ' + String(venue.name);
+          }
+        } catch (e) {}
+      })();
+    </script>
     <link rel="dns-prefetch" href="https://fonts.googleapis.com" />
     <link rel="dns-prefetch" href="https://fonts.gstatic.com" />
     <link rel="preconnect" href="https://fonts.googleapis.com" />
@@ -39,7 +77,10 @@
       />
     </noscript>
   </head>
-  <body class="bg-[#09090B] text-zinc-100 antialiased selection:bg-orange-600/30 selection:text-white">
+  <body
+    style="background-color: var(--sm-boot-bg, #09090B); color: var(--sm-boot-fg, #f4f4f5)"
+    class="antialiased selection:bg-orange-600/30 selection:text-white"
+  >
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

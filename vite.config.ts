@@ -5,33 +5,15 @@ import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
 
-export default defineConfig(({ command }) => {
-  const devRuntimeCaching =
-    command === 'serve'
-      ? [
-          {
-            urlPattern: /^https?:\/\/[^/]+\/(?:src|@vite|@react-refresh|node_modules)\/.*/i,
-            handler: 'NetworkFirst' as const,
-            options: {
-              cacheName: 'smartmenu-vite-dev-modules-v1',
-              networkTimeoutSeconds: 3,
-              expiration: {
-                maxEntries: 300,
-                maxAgeSeconds: 60 * 60 * 24,
-              },
-              cacheableResponse: {
-                statuses: [0, 200],
-              },
-            },
-          },
-        ]
-      : [];
-
+export default defineConfig(() => {
   return {
     plugins: [
       react(),
       tailwindcss(),
       VitePWA({
+        strategies: 'injectManifest',
+        srcDir: 'src',
+        filename: 'sw.ts',
         registerType: 'autoUpdate',
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png'],
         manifest: {
@@ -69,114 +51,11 @@ export default defineConfig(({ command }) => {
             },
           ],
         },
-        workbox: {
-          // Precache app shell + all dish thumbnails + hero medium WebPs so offline QR scans render completely on first cache
-          globPatterns: [
-            '**/*.{js,css,html,ico,png,svg,woff,woff2}',
-            '**/*-thumb.webp',
-            '**/hero_*-md.webp',
-          ],
+        injectManifest: {
+          // Precache ONLY the core app shell (JS, CSS, HTML, icons) so installation is fast
+          // and restaurant-specific dish/hero visuals are cached strictly per restaurant.
+          globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           maximumFileSizeToCacheInBytes: 3 * 1024 * 1024,
-          cleanupOutdatedCaches: true,
-          clientsClaim: true,
-          skipWaiting: true,
-          navigateFallback: 'index.html',
-          navigateFallbackDenylist: [
-            /^\/api\//,
-            /^\/local-uploads\//,
-            /^\/local-cache\//,
-            /^\/assets\//,
-            /\/[^/?]+\.[a-zA-Z0-9]{1,8}$/,
-          ],
-          ignoreURLParametersMatching: [/.*/],
-          runtimeCaching: [
-            ...devRuntimeCaching,
-            {
-              urlPattern: /\/src\/assets\/images\/.*\.(?:webp|jpg|jpeg|avif|png)$/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'smartmenu-local-images-v1',
-                expiration: {
-                  maxEntries: 300,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /\/(?:local-uploads|local-cache)\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'smartmenu-local-uploads-v1',
-                expiration: {
-                  maxEntries: 200,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/.*\.supabase\.co\/storage\/v1\/object\/public\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'smartmenu-supabase-images-v1',
-                expiration: {
-                  maxEntries: 200,
-                  maxAgeSeconds: 60 * 60 * 24 * 30,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/.*\.supabase\.co\/rest\/v1\/.*/i,
-              handler: 'NetworkFirst',
-              options: {
-                cacheName: 'smartmenu-supabase-api-v1',
-                networkTimeoutSeconds: 4,
-                expiration: {
-                  maxEntries: 40,
-                  maxAgeSeconds: 60 * 60 * 24 * 7,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'google-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-            {
-              urlPattern: /^https:\/\/fonts\.gstatic\.com\/.*/i,
-              handler: 'CacheFirst',
-              options: {
-                cacheName: 'gstatic-fonts-cache',
-                expiration: {
-                  maxEntries: 10,
-                  maxAgeSeconds: 60 * 60 * 24 * 365,
-                },
-                cacheableResponse: {
-                  statuses: [0, 200],
-                },
-              },
-            },
-          ],
         },
         devOptions: {
           enabled: true,

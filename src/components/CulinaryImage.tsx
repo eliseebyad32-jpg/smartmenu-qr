@@ -13,6 +13,7 @@ interface CulinaryImageProps {
   className?: string;
   priority?: boolean;
   showEmptyText?: boolean;
+  loungeTheme?: boolean;
   sizes?: string;
 }
 
@@ -88,6 +89,7 @@ export const CulinaryImage: React.FC<CulinaryImageProps> = ({
   className = 'w-full h-full object-cover',
   priority = false,
   showEmptyText = true,
+  loungeTheme = false,
   sizes,
 }) => {
   const { t } = useLanguage();
@@ -124,11 +126,22 @@ export const CulinaryImage: React.FC<CulinaryImageProps> = ({
       <div
         role="img"
         aria-label={alt || t.pro.noPhotoAdded}
-        className="w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-zinc-900 via-[#121217] to-zinc-900 border border-dashed border-zinc-800 text-zinc-400 p-2 text-center select-none"
+        className={
+          loungeTheme
+            ? 'w-full h-full flex flex-col items-center justify-center gap-1.5 bg-[#E6D7B8] border border-dashed border-[#71877D]/55 text-[#543D2E] p-2 text-center select-none'
+            : 'w-full h-full flex flex-col items-center justify-center gap-1.5 bg-gradient-to-br from-zinc-900 via-[#121217] to-zinc-900 border border-dashed border-zinc-800 text-zinc-400 p-2 text-center select-none'
+        }
       >
-        <ImageOff className="w-5 h-5 text-zinc-500 shrink-0" aria-hidden="true" />
+        <ImageOff
+          className={`w-5 h-5 shrink-0 ${loungeTheme ? 'text-[#543D2E]' : 'text-zinc-500'}`}
+          aria-hidden="true"
+        />
         {showEmptyText && (
-          <span className="text-[10px] leading-tight font-medium text-zinc-400 max-w-[120px]">
+          <span
+            className={`text-[10px] leading-tight font-medium max-w-[120px] ${
+              loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'
+            }`}
+          >
             {t.pro.noPhotoAdded}
           </span>
         )}
@@ -185,12 +198,23 @@ export const CulinaryImage: React.FC<CulinaryImageProps> = ({
     setFallbackStep(4);
   };
 
+  const isExternalUrl = effectiveSrc.startsWith('http');
+  const containerBg = loungeTheme
+    ? priority
+      ? 'bg-[#1C2E27]'
+      : 'bg-[#E6D7B8]'
+    : 'bg-zinc-900';
+
   return (
-    <div className="relative z-0 w-full h-full overflow-hidden bg-zinc-900">
-      {!isLoaded && (
+    <div className={`relative z-0 w-full h-full overflow-hidden ${containerBg}`}>
+      {!isLoaded && !priority && (
         <div
           aria-hidden="true"
-          className="absolute inset-0 z-0 bg-gradient-to-br from-zinc-900 via-zinc-800/70 to-zinc-900 animate-pulse pointer-events-none"
+          className={
+            loungeTheme
+              ? 'absolute inset-0 z-0 bg-[#E6D7B8] pointer-events-none'
+              : 'absolute inset-0 z-0 bg-zinc-900 pointer-events-none'
+          }
         />
       )}
       <picture className="relative z-[1] block w-full h-full">
@@ -210,7 +234,7 @@ export const CulinaryImage: React.FC<CulinaryImageProps> = ({
           loading="eager"
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
-          referrerPolicy="no-referrer"
+          referrerPolicy={isExternalUrl ? 'no-referrer' : undefined}
           onLoad={() => {
             loadedImageKeys.add(cacheKey);
             setIsLoaded(true);

@@ -20,7 +20,7 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
   categories,
   onSelectDish,
 }) => {
-  const { t, pick, formatFC } = useLanguage();
+  const { t, pick, formatFC, language } = useLanguage();
   const { addToCart } = useCart();
   const { showToast } = useToast();
 
@@ -68,7 +68,12 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
               loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'
             }`}
           >
-            {t.popular.subtitle}
+            {restaurant.id === 'rocomamas-lubumbashi' ||
+            (restaurant.isDemo && !loungeTheme)
+              ? t.popular.subtitle
+              : language === 'fr'
+              ? `Les incontournables les plus appréciés chez ${restaurant.name}.`
+              : `Guest favorites most ordered at ${restaurant.name}.`}
           </p>
         </div>
 
@@ -104,6 +109,7 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
                   variant="thumb"
                   width={96}
                   height={96}
+                  loungeTheme={loungeTheme}
                   className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
                 />
               </div>

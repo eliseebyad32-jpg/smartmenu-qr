@@ -1,14 +1,24 @@
 import React from 'react';
 import { useLanguage } from '../context/LanguageContext';
-import { AppView } from '../types/menu';
+import { AppView, Restaurant } from '../types/menu';
 
 interface FooterProps {
   onNavigateView: (view: AppView, sectionId?: string) => void;
   loungeTheme?: boolean;
+  restaurant?: Restaurant | null;
 }
 
-export const Footer: React.FC<FooterProps> = ({ onNavigateView, loungeTheme = false }) => {
-  const { t } = useLanguage();
+export const Footer: React.FC<FooterProps> = ({
+  onNavigateView,
+  loungeTheme = false,
+  restaurant = null,
+}) => {
+  const { t, pick } = useLanguage();
+  const isRocoMamas = !restaurant || restaurant.id === 'rocomamas-lubumbashi';
+  const venueNotice = isRocoMamas
+    ? t.footer.disclaimerBody
+    : pick(restaurant.demoDisclaimer) || t.footer.genericDisclaimerBody;
+  const venueNoticeTitle = isRocoMamas ? t.footer.disclaimerTitle : t.footer.genericDisclaimerTitle;
 
   return (
     <footer
@@ -108,14 +118,14 @@ export const Footer: React.FC<FooterProps> = ({ onNavigateView, loungeTheme = fa
                 loungeTheme ? 'text-[#D6C5A2]' : 'text-zinc-300'
               }`}
             >
-              {t.footer.disclaimerTitle}
+              {venueNoticeTitle}
             </p>
             <p
               className={`text-xs leading-relaxed ${
                 loungeTheme ? 'text-[#F0E5D0]/80' : 'text-zinc-400'
               }`}
             >
-              {t.footer.disclaimerBody}
+              {venueNotice}
             </p>
           </div>
         </div>

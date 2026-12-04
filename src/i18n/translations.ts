@@ -58,6 +58,8 @@ export const UI_TRANSLATIONS = {
       suspendedTitle: 'Établissement temporairement suspendu',
       suspendedBody:
         'Ce restaurant a été désactivé par l’administration de la plateforme. Son menu public n’est pas accessible actuellement.',
+      loadingMenu: 'Chargement de la carte en cours...',
+      loadingOfflineHint: 'Mise en cache automatique pour consultation hors ligne.',
     },
     cart: {
       buttonLabel: 'Panier',
@@ -455,6 +457,9 @@ export const UI_TRANSLATIONS = {
       disclaimerTitle: 'Avertissement de démonstration',
       disclaimerBody:
         'RocoMamas Lubumbashi est utilisé ici uniquement à titre de démonstration commerciale indépendante et non officielle. Produits, descriptions et prix en Francs Congolais (FC) sont entièrement fictifs. Aucun partenariat ni approbation officielle n’est revendiqué.',
+      genericDisclaimerTitle: 'Informations carte numérique',
+      genericDisclaimerBody:
+        'Carte numérique SMARTMENU QR mise à jour automatiquement et enregistrée localement pour consultation rapide à table, en ligne et hors ligne.',
       rights: 'SMARTMENU QR — Administration & Fonctionnalités',
     },
   },
@@ -517,6 +522,8 @@ export const UI_TRANSLATIONS = {
       suspendedTitle: 'Venue Temporarily Suspended',
       suspendedBody:
         'This restaurant has been deactivated by platform administration. Its public menu is currently unavailable.',
+      loadingMenu: 'Loading menu...',
+      loadingOfflineHint: 'Saving automatically for offline browsing.',
     },
     cart: {
       buttonLabel: 'Cart',
@@ -912,6 +919,9 @@ export const UI_TRANSLATIONS = {
       disclaimerTitle: 'Commercial Demo Notice',
       disclaimerBody:
         'RocoMamas Lubumbashi is featured strictly as an independent, unofficial commercial demonstration. All dishes, descriptions, and Congolese Franc (FC) prices are fictional. No official endorsement or affiliation is claimed.',
+      genericDisclaimerTitle: 'Digital Menu Notice',
+      genericDisclaimerBody:
+        'SMARTMENU QR digital menu automatically synced and saved locally for instant table-side browsing, both online and offline.',
       rights: 'SMARTMENU QR — Administration & Features',
     },
   },

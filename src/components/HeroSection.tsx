@@ -9,6 +9,7 @@ interface HeroSectionProps {
   restaurant: Restaurant;
   dishCount: number;
   categoryCount: number;
+  isInitialLoading?: boolean;
   onExploreMenu: () => void;
   onOpenQr: () => void;
 }
@@ -17,6 +18,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   restaurant,
   dishCount,
   categoryCount,
+  isInitialLoading = false,
   onExploreMenu,
   onOpenQr,
 }) => {
@@ -42,6 +44,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             alt={restaurant.name}
             variant="hero"
             priority
+            loungeTheme={loungeTheme}
             className="w-full h-full object-cover object-center"
           />
           <div
@@ -63,7 +66,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
         </div>
 
         <div className="relative z-10 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-16 sm:py-24">
-          <div className="max-w-2xl animate-hero-in">
+          <div className="max-w-2xl">
             {restaurant.logoUrl && (
               <div className="mb-5">
                 <img
@@ -73,7 +76,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   height={64}
                   decoding="async"
                   fetchPriority="high"
-                  referrerPolicy="no-referrer"
+                  referrerPolicy={restaurant.logoUrl.startsWith('http') ? 'no-referrer' : undefined}
                   onError={(e) => {
                     const img = e.currentTarget;
                     if (
@@ -176,15 +179,21 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                   : 'border-zinc-800/80 text-zinc-400'
               }`}
             >
-              <span>
-                {categoryCount} {language === 'fr' ? 'catégories' : 'categories'}
-              </span>
-              <span aria-hidden="true" className={loungeTheme ? 'text-[#71877D]' : 'text-zinc-600'}>
-                ·
-              </span>
-              <span>
-                {dishCount} {language === 'fr' ? 'produits' : 'dishes'}
-              </span>
+              {isInitialLoading && dishCount === 0 ? (
+                <span>{t.menu.loadingMenu}</span>
+              ) : (
+                <>
+                  <span>
+                    {categoryCount} {language === 'fr' ? 'catégories' : 'categories'}
+                  </span>
+                  <span aria-hidden="true" className={loungeTheme ? 'text-[#71877D]' : 'text-zinc-600'}>
+                    ·
+                  </span>
+                  <span>
+                    {dishCount} {language === 'fr' ? 'produits' : 'dishes'}
+                  </span>
+                </>
+              )}
               <span aria-hidden="true" className={loungeTheme ? 'text-[#71877D]' : 'text-zinc-600'}>
                 ·
               </span>

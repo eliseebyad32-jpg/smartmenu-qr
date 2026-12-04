@@ -356,31 +356,53 @@ export async function fetchSupabaseRestaurantCatalogBySlug(
   const normalizedSlug = slug.trim();
   if (!normalizedSlug) return null;
 
-  const { data: restRow, error: restErr } = await supabase
-    .from('restaurants')
-    .select(RESTAURANT_COLUMNS)
-    .eq('slug', normalizedSlug)
-    .maybeSingle();
-
-  if (restErr) throw restErr;
-  if (!restRow) return null;
-
-  const restaurant = mapRowToRestaurant(restRow as DbRestaurantRow);
-  const [catRes, itemRes] = await Promise.all([
+  // Launch restaurant, categories, and menu_items queries in parallel when id === slug
+  // (true for TIPTOP, RocoMamas, Urban Table, and newly created restaurants), eliminating a network RTT.
+  const [restRes, optimisticCatRes, optimisticItemRes] = await Promise.all([
+    supabase
+      .from('restaurants')
+      .select(RESTAURANT_COLUMNS)
+      .eq('slug', normalizedSlug)
+      .maybeSingle(),
     supabase
       .from('categories')
       .select(CATEGORY_COLUMNS)
-      .or(`restaurant_id.is.null,restaurant_id.eq.${restaurant.id}`)
+      .or(`restaurant_id.is.null,restaurant_id.eq.${normalizedSlug}`)
       .order('sort_order', { ascending: true })
       .limit(1000),
     supabase
       .from('menu_items')
       .select(MENU_ITEM_COLUMNS)
-      .eq('restaurant_id', restaurant.id)
+      .eq('restaurant_id', normalizedSlug)
       .order('created_at', { ascending: false })
       .order('id', { ascending: true })
       .limit(1000),
   ]);
+
+  if (restRes.error) throw restRes.error;
+  if (!restRes.data) return null;
+
+  const restaurant = mapRowToRestaurant(restRes.data as DbRestaurantRow);
+  let catRes = optimisticCatRes;
+  let itemRes = optimisticItemRes;
+
+  if (restaurant.id !== normalizedSlug) {
+    [catRes, itemRes] = await Promise.all([
+      supabase
+        .from('categories')
+        .select(CATEGORY_COLUMNS)
+        .or(`restaurant_id.is.null,restaurant_id.eq.${restaurant.id}`)
+        .order('sort_order', { ascending: true })
+        .limit(1000),
+      supabase
+        .from('menu_items')
+        .select(MENU_ITEM_COLUMNS)
+        .eq('restaurant_id', restaurant.id)
+        .order('created_at', { ascending: false })
+        .order('id', { ascending: true })
+        .limit(1000),
+    ]);
+  }
 
   if (catRes.error) throw catRes.error;
   if (itemRes.error) throw itemRes.error;

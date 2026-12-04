@@ -20,6 +20,7 @@ import {
   INITIAL_RESTAURANTS,
 } from './data/seedData';
 import {
+  deleteRestaurantMediaCache,
   getLastConsultedRestaurant,
   removeConsultedRestaurant,
   resetMediaPrefetchState,
@@ -27,14 +28,18 @@ import {
 } from './services/offlineMediaCache';
 import {
   clearOutbox,
+  deleteVenueState,
   enqueueOutboxMutation,
   getLastSyncedAt,
   loadCachedSnapshotSync,
   loadOutbox,
   loadPlatformState,
+  loadVenueSnapshotSync,
+  loadVenueState,
   PlatformState,
   replaceOutbox,
   savePlatformState,
+  saveVenueState,
   setLastSyncedAt,
   SyncEntityType,
   SyncOperation,
@@ -74,7 +79,7 @@ import {
 import type { LegacyReconciliationSummary } from './services/supabaseData';
 import { AppView, Category, MenuItem, PlatformUser, Restaurant } from './types/menu';
 import { getScopedCategoriesForRestaurant } from './utils/menuCategories';
-import { isTiptopLoungeTheme, TIPTOP_DEFAULT_HERO_IMAGE } from './utils/restaurantTheme';
+import { isTiptopLoungeTheme, buildTiptopInitialShellRestaurant, TIPTOP_DEFAULT_HERO_IMAGE } from './utils/restaurantTheme';
 
 function isSupabaseEnvConfigured(): boolean {
   const rawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
@@ -178,7 +183,25 @@ function readStoredOpenQr(): Restaurant | null {
 function getInitialRestaurantSlug(): string | null {
   if (typeof window === 'undefined') return null;
   const params = new URLSearchParams(window.location.search);
-  return params.get('restaurant');
+  const raw = params.get('restaurant');
+  return raw ? raw.trim() : null;
+}
+
+function shouldProbeLocalServer(): boolean {
+  if (typeof window === 'undefined') return false;
+  if (isConnectWelcomeUrl() || !isSupabaseEnvConfigured()) return true;
+  const host = window.location.hostname.toLowerCase();
+  if (
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1' ||
+    host.endsWith('.local') ||
+    host.startsWith('192.168.') ||
+    host.startsWith('10.')
+  ) {
+    return true;
+  }
+  return /^172\.(?:1[6-9]|2\d|3[01])\./.test(host);
 }
 
 function SmartMenuShell() {
@@ -187,40 +210,66 @@ function SmartMenuShell() {
   const { showToast } = useToast();
 
   const supabaseEnabled = isSupabaseEnvConfigured();
+  const initialViewRef = useRef<AppView>(readStoredActiveView());
+  const initialUrlSlugRef = useRef<string | null>(getInitialRestaurantSlug());
+  const initialVenueSnapshot = useRef(
+    initialViewRef.current === 'customer' && initialUrlSlugRef.current
+      ? loadVenueSnapshotSync(initialUrlSlugRef.current)
+      : null
+  ).current;
   const initialCachedSnapshot = useRef<PlatformState | null>(
-    loadCachedSnapshotSync(false)
+    initialViewRef.current === 'customer' && initialUrlSlugRef.current
+      ? null
+      : loadCachedSnapshotSync(false)
   ).current;
 
-  const [restaurants, setRestaurants] = useState<Restaurant[]>(
-    supabaseEnabled ? initialCachedSnapshot?.restaurants ?? [] : INITIAL_RESTAURANTS
-  );
-  const [categories, setCategories] = useState<Category[]>(
-    supabaseEnabled ? initialCachedSnapshot?.categories ?? [] : INITIAL_CATEGORIES
-  );
-  const [menuItems, setMenuItems] = useState<MenuItem[]>(
-    supabaseEnabled ? initialCachedSnapshot?.menuItems ?? [] : INITIAL_MENU_ITEMS
-  );
+  const hasInitialScopedVenue = Boolean(initialVenueSnapshot?.restaurant);
+  const hasInitialSnapshot =
+    hasInitialScopedVenue ||
+    Boolean(initialCachedSnapshot && initialCachedSnapshot.restaurants.length > 0);
+
+  const [restaurants, setRestaurants] = useState<Restaurant[]>(() => {
+    if (initialVenueSnapshot) return [initialVenueSnapshot.restaurant];
+    if (initialViewRef.current === 'customer' && initialUrlSlugRef.current) return [];
+    return supabaseEnabled ? initialCachedSnapshot?.restaurants ?? [] : INITIAL_RESTAURANTS;
+  });
+  const [categories, setCategories] = useState<Category[]>(() => {
+    if (initialVenueSnapshot) return initialVenueSnapshot.categories;
+    if (initialViewRef.current === 'customer' && initialUrlSlugRef.current) return [];
+    return supabaseEnabled ? initialCachedSnapshot?.categories ?? [] : INITIAL_CATEGORIES;
+  });
+  const [menuItems, setMenuItems] = useState<MenuItem[]>(() => {
+    if (initialVenueSnapshot) return initialVenueSnapshot.menuItems;
+    if (initialViewRef.current === 'customer' && initialUrlSlugRef.current) return [];
+    return supabaseEnabled ? initialCachedSnapshot?.menuItems ?? [] : INITIAL_MENU_ITEMS;
+  });
   const [users, setUsers] = useState<PlatformUser[]>([]);
   const [updatedAt, setUpdatedAt] = useState<string>(
-    initialCachedSnapshot?.updatedAt ?? new Date().toISOString()
+    initialVenueSnapshot?.updatedAt ??
+      initialCachedSnapshot?.updatedAt ??
+      new Date().toISOString()
   );
   const [baseUpdatedAt, setBaseUpdatedAt] = useState<string>(
-    initialCachedSnapshot?.baseUpdatedAt ??
+    initialVenueSnapshot?.baseUpdatedAt ??
+      initialVenueSnapshot?.updatedAt ??
+      initialCachedSnapshot?.baseUpdatedAt ??
       initialCachedSnapshot?.updatedAt ??
       new Date().toISOString()
   );
   const [isCloudBootstrapping, setIsCloudBootstrapping] = useState<boolean>(
-    supabaseEnabled && !(initialCachedSnapshot && initialCachedSnapshot.restaurants.length > 0)
+    supabaseEnabled && !hasInitialSnapshot
   );
   const [cloudEmptyConfirmed, setCloudEmptyConfirmed] = useState<boolean>(false);
   const [showConnectPortal, setShowConnectPortal] = useState<boolean>(() => isConnectWelcomeUrl());
   const [connectBusy, setConnectBusy] = useState<boolean>(false);
 
   const [activeRestaurantId, setActiveRestaurantId] = useState<string>(() => {
-    const urlSlug = getInitialRestaurantSlug();
-    if (urlSlug && initialCachedSnapshot) {
-      const matched = initialCachedSnapshot.restaurants.find((r) => r.slug === urlSlug);
-      if (matched) return matched.id;
+    if (initialVenueSnapshot) {
+      return initialVenueSnapshot.restaurant.id;
+    }
+    const urlSlug = initialUrlSlugRef.current;
+    if (urlSlug) {
+      return '';
     }
     const lastConsulted = getLastConsultedRestaurant();
     if (lastConsulted && initialCachedSnapshot) {
@@ -229,7 +278,7 @@ function SmartMenuShell() {
     }
     return initialCachedSnapshot?.restaurants[0]?.id ?? 'rocomamas-lubumbashi';
   });
-  const [activeView, setActiveView] = useState<AppView>(() => readStoredActiveView());
+  const [activeView, setActiveView] = useState<AppView>(() => initialViewRef.current);
   const [passwordRecoveryPending, setPasswordRecoveryPending] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.location.hash.includes('type=recovery') : false
   );
@@ -491,24 +540,62 @@ function SmartMenuShell() {
 
           const urlSlug = getInitialRestaurantSlug();
 
-          // On QR-code customer scans (?restaurant=<slug>), fetch only the target venue's menu first
+          // On QR-code customer scans (?restaurant=<slug>), fetch ONLY the target venue's menu
+          // and isolate its state & offline cache without loading or mixing other restaurants.
           if (activeViewRef.current === 'customer' && urlSlug) {
             const scoped = await sb.fetchSupabaseRestaurantCatalogBySlug(urlSlug);
             if (scoped && scoped.restaurants.length > 0) {
               const targetRest = scoped.restaurants[0];
-              const mergedRestaurants = restaurantsRef.current.some((r) => r.id === targetRest.id)
-                ? restaurantsRef.current.map((r) => (r.id === targetRest.id ? targetRest : r))
-                : [targetRest, ...restaurantsRef.current];
-              const otherCategories = categoriesRef.current.filter(
-                (c) => c.restaurantId && c.restaurantId !== targetRest.id
-              );
-              const mergedCategories = [...scoped.categories, ...otherCategories];
-              const otherItems = menuItemsRef.current.filter(
-                (m) => m.restaurantId !== targetRest.id
-              );
-              const mergedItems = [...scoped.menuItems, ...otherItems];
+              const nowIso = new Date().toISOString();
 
-              await applyAndCacheCloudState(mergedRestaurants, mergedCategories, mergedItems);
+              setRestaurants([targetRest]);
+              setCategories(scoped.categories);
+              setMenuItems(scoped.menuItems);
+              setActiveRestaurantId(targetRest.id);
+              setUpdatedAt(nowIso);
+              setBaseUpdatedAt(nowIso);
+              baseUpdatedAtRef.current = nowIso;
+              setLastSyncedAt(nowIso);
+              setLastSyncedAtState(nowIso);
+              setCloudEmptyConfirmed(false);
+
+              await saveVenueState({
+                restaurant: targetRest,
+                categories: scoped.categories,
+                menuItems: scoped.menuItems,
+                updatedAt: nowIso,
+                baseUpdatedAt: nowIso,
+              });
+
+              // Non-destructively update this venue inside the full platform store if other venues exist
+              void loadPlatformState(false)
+                .then((existingFull) => {
+                  const mergedRestaurants = existingFull.restaurants.some(
+                    (r) => r.id === targetRest.id
+                  )
+                    ? existingFull.restaurants.map((r) =>
+                        r.id === targetRest.id ? targetRest : r
+                      )
+                    : [...existingFull.restaurants, targetRest];
+                  const otherCategories = existingFull.categories.filter(
+                    (c) => c.restaurantId && c.restaurantId !== targetRest.id
+                  );
+                  const mergedCategories = [...scoped.categories, ...otherCategories];
+                  const otherItems = existingFull.menuItems.filter(
+                    (m) => m.restaurantId !== targetRest.id
+                  );
+                  const mergedItems = [...scoped.menuItems, ...otherItems];
+                  return savePlatformState({
+                    restaurants: mergedRestaurants,
+                    categories: mergedCategories,
+                    menuItems: mergedItems,
+                    users: [],
+                    updatedAt: nowIso,
+                    baseUpdatedAt: nowIso,
+                  });
+                })
+                .catch(() => null);
+
               lastCloudSyncRef.current = Date.now();
               setSyncStatus('online');
               setAutoRetryAt(null);
@@ -534,19 +621,21 @@ function SmartMenuShell() {
           const latestOutbox = await loadOutbox();
           setPendingCount(latestOutbox.length);
         } catch {
-          // Hybrid fallback: on Wi-Fi LAN without WAN Internet, navigator.onLine may still be true
-          const localProbe = await syncWithServer(
-            {
-              restaurants: restaurantsRef.current,
-              categories: categoriesRef.current,
-              menuItems: menuItemsRef.current,
-              users: usersRef.current,
-              updatedAt: restaurantsRef.current.length > 0 ? updatedAtRef.current : '',
-              baseUpdatedAt: baseUpdatedAtRef.current,
-            },
-            false,
-            { pullOnly: true }
-          ).catch(() => null);
+          // Hybrid fallback: on Wi-Fi LAN without WAN Internet, probe local PC server only when appropriate
+          const localProbe = shouldProbeLocalServer()
+            ? await syncWithServer(
+                {
+                  restaurants: restaurantsRef.current,
+                  categories: categoriesRef.current,
+                  menuItems: menuItemsRef.current,
+                  users: usersRef.current,
+                  updatedAt: restaurantsRef.current.length > 0 ? updatedAtRef.current : '',
+                  baseUpdatedAt: baseUpdatedAtRef.current,
+                },
+                false,
+                { pullOnly: true }
+              ).catch(() => null)
+            : null;
 
           if (localProbe?.localServerActive) {
             setLocalServerActive(true);
@@ -570,7 +659,10 @@ function SmartMenuShell() {
             }
           } else {
             const isOffline = typeof navigator !== 'undefined' && !navigator.onLine;
-            setSyncStatus(isOffline ? 'offline' : 'error');
+            const hasCustomerCache =
+              activeViewRef.current === 'customer' && restaurantsRef.current.length > 0;
+            // In public customer view when valid cached menu is already shown, show offline cache badge cleanly
+            setSyncStatus(isOffline || hasCustomerCache ? 'offline' : 'error');
             if (!isOffline && pendingCountRef.current > 0) {
               setRetryStoppedPermanent(false);
               setAutoRetryAt(new Date(Date.now() + 10_000).toISOString());
@@ -664,11 +756,57 @@ function SmartMenuShell() {
     let mounted = true;
 
     const init = async () => {
-      // 1. Hydrate from IndexedDB IMMEDIATELY in parallel with server-info & outbox (never block offline render on network)
+      const urlSlug = getInitialRestaurantSlug();
+      const cloudEnabled = isSupabaseEnvConfigured();
+      const probeLocal = shouldProbeLocalServer();
+
+      // Fast path for public QR scans (?restaurant=<slug>) when Supabase is active:
+      // 1) Fire Supabase fetch IMMEDIATELY without waiting on /api/server-info or outbox.
+      // 2) Simultaneously hydrate isolated IndexedDB venue snapshot if localStorage didn't have it.
+      if (cloudEnabled && activeViewRef.current === 'customer' && urlSlug) {
+        const venuePromise = !hasInitialScopedVenue
+          ? loadVenueState(urlSlug).catch(() => null)
+          : Promise.resolve(null);
+        const outboxPromise = loadOutbox().catch(() => []);
+        const cloudSyncPromise = refreshFromSupabase(true);
+
+        const [venueSnap, outbox] = await Promise.all([venuePromise, outboxPromise]);
+        if (!mounted) return;
+        setPendingCount(outbox.length);
+
+        if (venueSnap && restaurantsRef.current.length === 0) {
+          setRestaurants([venueSnap.restaurant]);
+          setCategories(venueSnap.categories);
+          setMenuItems(venueSnap.menuItems);
+          setUpdatedAt(venueSnap.updatedAt);
+          updatedAtRef.current = venueSnap.updatedAt;
+          setBaseUpdatedAt(venueSnap.baseUpdatedAt || venueSnap.updatedAt);
+          baseUpdatedAtRef.current = venueSnap.baseUpdatedAt || venueSnap.updatedAt;
+          setActiveRestaurantId(venueSnap.restaurant.id);
+          setIsCloudBootstrapping(false);
+        }
+
+        if (probeLocal) {
+          void fetchLocalServerInfo()
+            .then((info) => {
+              if (!mounted || !info.active) return;
+              setLocalServerActive(true);
+              localServerActiveRef.current = true;
+            })
+            .catch(() => null);
+        }
+
+        await cloudSyncPromise;
+        return;
+      }
+
+      // 1. Hydrate from IndexedDB IMMEDIATELY in parallel with outbox & optional LAN probe
       const [outbox, cachedState, serverInfo] = await Promise.all([
         loadOutbox().catch(() => []),
-        loadPlatformState(!isSupabaseEnvConfigured()).catch(() => null),
-        fetchLocalServerInfo().catch((): LocalServerInfo => ({ active: false })),
+        loadPlatformState(!cloudEnabled).catch(() => null),
+        probeLocal
+          ? fetchLocalServerInfo().catch((): LocalServerInfo => ({ active: false }))
+          : Promise.resolve({ active: false } as LocalServerInfo),
       ]);
       if (!mounted) return;
       setPendingCount(outbox.length);
@@ -676,32 +814,44 @@ function SmartMenuShell() {
       localServerActiveRef.current = serverInfo.active;
 
       if (cachedState && cachedState.restaurants.length > 0) {
-        setRestaurants(cachedState.restaurants);
-        setCategories(cachedState.categories);
-        setMenuItems(cachedState.menuItems);
+        if (urlSlug) {
+          const matched = cachedState.restaurants.find((r) => r.slug === urlSlug);
+          if (matched) {
+            setRestaurants([matched]);
+            const scopedItems = cachedState.menuItems.filter((m) => m.restaurantId === matched.id);
+            const catIds = new Set(scopedItems.map((m) => m.categoryId));
+            setCategories(
+              cachedState.categories.filter(
+                (c) => c.restaurantId === matched.id || (!c.restaurantId && catIds.has(c.id))
+              )
+            );
+            setMenuItems(scopedItems);
+            setActiveRestaurantId(matched.id);
+            setIsCloudBootstrapping(false);
+          }
+        } else {
+          setRestaurants(cachedState.restaurants);
+          setCategories(cachedState.categories);
+          setMenuItems(cachedState.menuItems);
+          const lastConsulted = getLastConsultedRestaurant();
+          if (lastConsulted) {
+            const matched = cachedState.restaurants.find((r) => r.slug === lastConsulted.slug);
+            if (matched) setActiveRestaurantId(matched.id);
+          } else if (serverInfo.active && serverInfo.restaurantSlug) {
+            const matched = cachedState.restaurants.find(
+              (r) => r.slug === serverInfo.restaurantSlug
+            );
+            if (matched) setActiveRestaurantId(matched.id);
+          }
+          setIsCloudBootstrapping(false);
+        }
         setUpdatedAt(cachedState.updatedAt);
         updatedAtRef.current = cachedState.updatedAt;
         setBaseUpdatedAt(cachedState.baseUpdatedAt || cachedState.updatedAt);
         baseUpdatedAtRef.current = cachedState.baseUpdatedAt || cachedState.updatedAt;
-
-        const urlSlug = getInitialRestaurantSlug();
-        const lastConsulted = getLastConsultedRestaurant();
-        if (urlSlug) {
-          const matched = cachedState.restaurants.find((r) => r.slug === urlSlug);
-          if (matched) setActiveRestaurantId(matched.id);
-        } else if (lastConsulted) {
-          const matched = cachedState.restaurants.find((r) => r.slug === lastConsulted.slug);
-          if (matched) setActiveRestaurantId(matched.id);
-        } else if (serverInfo.active && serverInfo.restaurantSlug) {
-          const matched = cachedState.restaurants.find(
-            (r) => r.slug === serverInfo.restaurantSlug
-          );
-          if (matched) setActiveRestaurantId(matched.id);
-        }
-        setIsCloudBootstrapping(false);
       }
 
-      if (isSupabaseEnvConfigured()) {
+      if (cloudEnabled) {
         // Fast LAN path: if connected to local Windows server (e.g. phone on restaurant Wi-Fi without Internet),
         // pull local /api/catalog immediately so the menu displays without waiting for Supabase WAN timeout.
         if (serverInfo.active && outbox.length === 0) {
@@ -767,7 +917,6 @@ function SmartMenuShell() {
       setBaseUpdatedAt(state.baseUpdatedAt || state.updatedAt);
       baseUpdatedAtRef.current = state.baseUpdatedAt || state.updatedAt;
 
-      const urlSlug = getInitialRestaurantSlug();
       if (urlSlug) {
         const matched = state.restaurants.find((r) => r.slug === urlSlug);
         if (matched) {
@@ -897,7 +1046,7 @@ function SmartMenuShell() {
       window.removeEventListener('focus', handleForegroundResume);
       document.removeEventListener('visibilitychange', handleForegroundResume);
     };
-  }, [initialCachedSnapshot, refreshFromSupabase, runSync]);
+  }, [applyAndCacheCloudState, hasInitialScopedVenue, refreshFromSupabase, runSync]);
 
   // Automatic exponential-backoff retry scheduler when pending mutations or transient errors exist
   useEffect(() => {
@@ -966,8 +1115,25 @@ function SmartMenuShell() {
     }
   }, []);
 
+  const currentUrlSlug = getInitialRestaurantSlug();
   const activeRestaurant =
-    restaurants.find((r) => r.id === activeRestaurantId) ?? restaurants[0] ?? null;
+    activeView === 'customer' && currentUrlSlug
+      ? restaurants.find((r) => r.slug === currentUrlSlug) ?? null
+      : restaurants.find((r) => r.id === activeRestaurantId) ?? restaurants[0] ?? null;
+
+  const isOnlineFirstVisitTiptopShell =
+    activeView === 'customer' &&
+    !activeRestaurant &&
+    isCloudBootstrapping &&
+    typeof navigator !== 'undefined' &&
+    navigator.onLine !== false &&
+    Boolean(currentUrlSlug && currentUrlSlug.toLowerCase().startsWith('tiptop-'));
+
+  const displayedCustomerRestaurant = activeRestaurant
+    ? activeRestaurant
+    : isOnlineFirstVisitTiptopShell && currentUrlSlug
+    ? buildTiptopInitialShellRestaurant(currentUrlSlug)
+    : null;
 
   const qrRestaurant = openQrSnapshot
     ? restaurants.find((r) => r.id === openQrSnapshot.id) ?? openQrSnapshot
@@ -999,26 +1165,58 @@ function SmartMenuShell() {
     ? getScopedCategoriesForRestaurant(categories, activeRestaurant.id, restaurantDishes)
     : [];
 
-  const currentCart = activeRestaurant ? getCart(activeRestaurant.id) : { items: [], orderNotes: '' };
+  const currentCart = displayedCustomerRestaurant
+    ? getCart(displayedCustomerRestaurant.id)
+    : { items: [], orderNotes: '' };
   const cartCount = currentCart.items.reduce((sum, c) => sum + c.quantity, 0);
   const cartTotalFC = currentCart.items.reduce(
     (sum, c) => sum + c.item.priceFC * c.quantity,
     0
   );
 
+  const isCustomerLoungeTheme =
+    activeView === 'customer' &&
+    (isTiptopLoungeTheme(displayedCustomerRestaurant) ||
+      Boolean(currentUrlSlug && currentUrlSlug.toLowerCase().startsWith('tiptop-')));
+
   useEffect(() => {
-    if (!activeRestaurant) {
+    if (typeof document === 'undefined') return;
+    const root = document.documentElement;
+    if (isCustomerLoungeTheme) {
+      root.classList.remove('dark');
+      root.classList.add('theme-tiptop-lounge');
+      root.style.backgroundColor = '#D6C5A2';
+      root.style.color = '#263D35';
+      document.body.style.backgroundColor = '#D6C5A2';
+      document.body.style.color = '#263D35';
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeMeta) themeMeta.setAttribute('content', '#263D35');
+    } else {
+      root.classList.add('dark');
+      root.classList.remove('theme-tiptop-lounge');
+      root.style.backgroundColor = '#09090B';
+      root.style.color = '#f4f4f5';
+      document.body.style.backgroundColor = '#09090B';
+      document.body.style.color = '#f4f4f5';
+      const themeMeta = document.querySelector('meta[name="theme-color"]');
+      if (themeMeta) themeMeta.setAttribute('content', '#09090B');
+    }
+  }, [isCustomerLoungeTheme]);
+
+  useEffect(() => {
+    const titleRestaurant = displayedCustomerRestaurant;
+    if (!titleRestaurant) {
       document.title = 'SMARTMENU QR';
       return;
     }
     document.title =
       language === 'fr'
-        ? `SMARTMENU QR — ${activeRestaurant.name}`
-        : `SMARTMENU QR — ${activeRestaurant.name} (Menu)`;
+        ? `SMARTMENU QR — ${titleRestaurant.name}`
+        : `SMARTMENU QR — ${titleRestaurant.name} (Menu)`;
 
     const effectiveHeroImage =
-      activeRestaurant.heroImage ||
-      (isTiptopLoungeTheme(activeRestaurant) ? TIPTOP_DEFAULT_HERO_IMAGE : '');
+      titleRestaurant.heroImage ||
+      (isTiptopLoungeTheme(titleRestaurant) ? TIPTOP_DEFAULT_HERO_IMAGE : '');
     if (effectiveHeroImage && typeof document !== 'undefined') {
       const heroUrl = resolvePreferredImageUrl(effectiveHeroImage, 'hero');
       if (heroUrl) {
@@ -1036,9 +1234,11 @@ function SmartMenuShell() {
       }
     }
 
-    // Download active restaurant's menu visuals in background for offline QR rescans
-    scheduleRestaurantMediaCaching(activeRestaurant, restaurantDishes);
-  }, [activeRestaurant, language, restaurantDishes]);
+    if (activeRestaurant) {
+      // Download ONLY the active restaurant's menu visuals in background for offline QR rescans
+      scheduleRestaurantMediaCaching(activeRestaurant, restaurantDishes);
+    }
+  }, [activeRestaurant, displayedCustomerRestaurant, language, restaurantDishes]);
 
   const persistLocal = async (
     actionLabel: string,
@@ -1501,6 +1701,7 @@ function SmartMenuShell() {
     const currentMenuItems = menuItemsRef.current;
     const currentUsers = usersRef.current;
 
+    const deletedRest = currentRestaurants.find((r) => r.id === restaurantId);
     const deletedCategoryIds = new Set(
       currentCategories.filter((c) => c.restaurantId === restaurantId).map((c) => c.id)
     );
@@ -1517,6 +1718,10 @@ function SmartMenuShell() {
 
     const finalizeLocalCleanup = () => {
       removeConsultedRestaurant(restaurantId);
+      if (deletedRest?.slug) {
+        void deleteVenueState(deletedRest.slug);
+        void deleteRestaurantMediaCache(deletedRest.slug);
+      }
       clearCart(restaurantId);
       if (openQrSnapshot?.id === restaurantId) {
         handleCloseQr();
@@ -2270,9 +2475,6 @@ function SmartMenuShell() {
     await persistLocal('delete_category', restaurants, nextCategories, menuItems, users);
   };
 
-  const isCustomerLoungeTheme =
-    activeView === 'customer' && isTiptopLoungeTheme(activeRestaurant);
-
   return (
     <div
       className={
@@ -2302,7 +2504,7 @@ function SmartMenuShell() {
               <img
                 src={activeRestaurant.logoUrl}
                 alt={activeRestaurant.name}
-                referrerPolicy="no-referrer"
+                referrerPolicy={activeRestaurant.logoUrl.startsWith('http') ? 'no-referrer' : undefined}
                 onError={(e) => {
                   const img = e.currentTarget;
                   if (activeRestaurant.logoUrl?.startsWith('http') && !img.dataset.mirrorTried) {
@@ -2385,37 +2587,61 @@ function SmartMenuShell() {
           </div>
         </main>
       ) : activeView === 'customer' ? (
-        !activeRestaurant ? (
+        !displayedCustomerRestaurant ? (
           isCloudBootstrapping ? (
             <main className="flex-1" aria-busy="true">
-              <div className="min-h-[420px] sm:min-h-[540px] bg-gradient-to-b from-[#141418] to-[#09090B] border-b border-zinc-800/80 px-4 sm:px-6 lg:px-8 py-16 sm:py-24">
-                <div className="mx-auto max-w-7xl space-y-4 animate-pulse">
-                  <div className="h-4 w-48 rounded bg-zinc-800" />
-                  <div className="h-12 w-3/4 max-w-md rounded-lg bg-zinc-800" />
-                  <div className="h-5 w-2/3 max-w-lg rounded bg-zinc-800/80" />
-                  <div className="pt-4 flex gap-3">
-                    <div className="h-12 w-44 rounded-lg bg-red-900/40" />
-                    <div className="h-12 w-36 rounded-lg bg-zinc-800" />
-                  </div>
+              <div
+                className={
+                  isCustomerLoungeTheme
+                    ? 'min-h-[420px] sm:min-h-[540px] bg-[#263D35] border-b border-[#71877D]/45 px-4 sm:px-6 lg:px-8 py-16 sm:py-24'
+                    : 'min-h-[420px] sm:min-h-[540px] bg-gradient-to-b from-[#141418] to-[#09090B] border-b border-zinc-800/80 px-4 sm:px-6 lg:px-8 py-16 sm:py-24'
+                }
+              >
+                <div className="mx-auto max-w-7xl space-y-4">
+                  <div
+                    className={`h-4 w-48 rounded ${
+                      isCustomerLoungeTheme ? 'bg-[#71877D]/40' : 'bg-zinc-800'
+                    }`}
+                  />
+                  <div
+                    className={`h-12 w-3/4 max-w-md rounded-lg ${
+                      isCustomerLoungeTheme ? 'bg-[#D6C5A2]/30' : 'bg-zinc-800'
+                    }`}
+                  />
+                  <div
+                    className={`h-5 w-2/3 max-w-lg rounded ${
+                      isCustomerLoungeTheme ? 'bg-[#D6C5A2]/20' : 'bg-zinc-800/80'
+                    }`}
+                  />
                 </div>
               </div>
-              <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-10 space-y-6 animate-pulse">
-                <div className="flex gap-2 overflow-hidden">
-                  {[1, 2, 3, 4].map((idx) => (
-                    <div key={idx} className="h-10 w-28 rounded-lg bg-zinc-800 shrink-0" />
-                  ))}
-                </div>
+              <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-10 space-y-6">
                 <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {[1, 2, 3, 4, 5, 6].map((idx) => (
+                  {[1, 2, 3, 4].map((idx) => (
                     <div
                       key={idx}
-                      className="flex items-center gap-4 rounded-2xl bg-[#141418] border border-zinc-800/80 p-3.5"
+                      className={
+                        isCustomerLoungeTheme
+                          ? 'flex items-center gap-4 rounded-2xl bg-[#F0E5D0] border border-[#71877D]/45 p-3.5'
+                          : 'flex items-center gap-4 rounded-2xl bg-[#141418] border border-zinc-800/80 p-3.5'
+                      }
                     >
-                      <div className="w-24 h-24 sm:w-28 sm:h-28 rounded-xl bg-zinc-800 shrink-0" />
+                      <div
+                        className={`w-24 h-24 sm:w-28 sm:h-28 rounded-xl shrink-0 ${
+                          isCustomerLoungeTheme ? 'bg-[#E6D7B8]' : 'bg-zinc-800'
+                        }`}
+                      />
                       <div className="flex-1 space-y-2.5">
-                        <div className="h-4 w-2/3 rounded bg-zinc-800" />
-                        <div className="h-3 w-full rounded bg-zinc-800/70" />
-                        <div className="h-4 w-24 rounded bg-orange-950/50" />
+                        <div
+                          className={`h-4 w-2/3 rounded ${
+                            isCustomerLoungeTheme ? 'bg-[#263D35]/20' : 'bg-zinc-800'
+                          }`}
+                        />
+                        <div
+                          className={`h-3 w-full rounded ${
+                            isCustomerLoungeTheme ? 'bg-[#263D35]/10' : 'bg-zinc-800/70'
+                          }`}
+                        />
                       </div>
                     </div>
                   ))}
@@ -2441,13 +2667,40 @@ function SmartMenuShell() {
             </main>
           ) : (
             <main className="flex-1 flex items-center justify-center px-4 py-24">
-              <div className="max-w-lg w-full rounded-2xl bg-[#141418] border border-zinc-800 p-8 text-center space-y-4">
-                <Wifi className="w-10 h-10 text-amber-400 mx-auto" aria-hidden="true" />
-                <h1 className="font-display text-3xl font-bold text-white">
+              <div
+                className={
+                  isCustomerLoungeTheme
+                    ? 'max-w-lg w-full rounded-2xl bg-[#F0E5D0] border border-[#71877D]/55 p-8 text-center space-y-4 shadow-lg'
+                    : 'max-w-lg w-full rounded-2xl bg-[#141418] border border-zinc-800 p-8 text-center space-y-4'
+                }
+              >
+                <Wifi
+                  className={`w-10 h-10 mx-auto ${
+                    isCustomerLoungeTheme ? 'text-[#263D35]' : 'text-amber-400'
+                  }`}
+                  aria-hidden="true"
+                />
+                <h1
+                  className={`font-display text-3xl font-bold ${
+                    isCustomerLoungeTheme ? 'text-[#263D35]' : 'text-white'
+                  }`}
+                >
                   {t.offline.emptyTitle}
                 </h1>
-                <p className="text-sm text-zinc-400 leading-relaxed">{t.offline.emptyBody}</p>
-                <p className="text-xs text-zinc-500 leading-relaxed">{t.offline.emptyLocalHint}</p>
+                <p
+                  className={`text-sm leading-relaxed ${
+                    isCustomerLoungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'
+                  }`}
+                >
+                  {t.offline.emptyBody}
+                </p>
+                <p
+                  className={`text-xs leading-relaxed ${
+                    isCustomerLoungeTheme ? 'text-[#543D2E]' : 'text-zinc-500'
+                  }`}
+                >
+                  {t.offline.emptyLocalHint}
+                </p>
                 <div className="flex flex-wrap items-center justify-center gap-3 pt-2">
                   <button
                     type="button"
@@ -2455,7 +2708,11 @@ function SmartMenuShell() {
                       setIsCloudBootstrapping(true);
                       void refreshFromSupabase(true);
                     }}
-                    className="inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-semibold text-white cursor-pointer"
+                    className={
+                      isCustomerLoungeTheme
+                        ? 'inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-[#263D35] hover:bg-[#1D3029] text-sm font-semibold text-[#F0E5D0] cursor-pointer'
+                        : 'inline-flex items-center gap-2 min-h-[44px] px-5 rounded-xl bg-red-600 hover:bg-red-500 text-sm font-semibold text-white cursor-pointer'
+                    }
                   >
                     <RefreshCw className="w-4 h-4" aria-hidden="true" />
                     <span>{t.offline.retryNow}</span>
@@ -2463,7 +2720,11 @@ function SmartMenuShell() {
                   <button
                     type="button"
                     onClick={() => handleNavigateView('pro')}
-                    className="inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-sm font-medium text-white cursor-pointer"
+                    className={
+                      isCustomerLoungeTheme
+                        ? 'inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-[#D6C5A2] hover:bg-[#CEBC97] border border-[#71877D]/60 text-sm font-medium text-[#263D35] cursor-pointer'
+                        : 'inline-flex items-center justify-center min-h-[44px] px-5 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-sm font-medium text-white cursor-pointer'
+                    }
                   >
                     {t.nav.pro}
                   </button>
@@ -2471,41 +2732,43 @@ function SmartMenuShell() {
               </div>
             </main>
           )
-        ) : activeRestaurant.isActive ? (
+        ) : displayedCustomerRestaurant.isActive ? (
           <main className="flex-1">
             <HeroSection
-              restaurant={activeRestaurant}
+              restaurant={displayedCustomerRestaurant}
               dishCount={restaurantDishes.length}
               categoryCount={restaurantCategories.length}
+              isInitialLoading={isOnlineFirstVisitTiptopShell || isCloudBootstrapping}
               onExploreMenu={() =>
                 document.getElementById('menu')?.scrollIntoView({ behavior: 'smooth' })
               }
-              onOpenQr={() => handleOpenQr(activeRestaurant)}
+              onOpenQr={() => handleOpenQr(displayedCustomerRestaurant)}
             />
 
             <SpecialtiesSection
-              restaurant={activeRestaurant}
+              restaurant={displayedCustomerRestaurant}
               items={restaurantDishes}
               categories={restaurantCategories}
               onSelectDish={setSelectedDish}
             />
 
             <PopularSection
-              restaurant={activeRestaurant}
+              restaurant={displayedCustomerRestaurant}
               items={restaurantDishes}
               categories={restaurantCategories}
               onSelectDish={setSelectedDish}
             />
 
             <MenuCatalog
-              restaurant={activeRestaurant}
+              restaurant={displayedCustomerRestaurant}
               items={restaurantDishes}
               categories={restaurantCategories}
+              isInitialLoading={isOnlineFirstVisitTiptopShell || isCloudBootstrapping}
               onSelectDish={setSelectedDish}
             />
 
             <LocationSection
-              restaurant={activeRestaurant}
+              restaurant={displayedCustomerRestaurant}
               syncStatus={syncStatus}
               onSyncNow={() =>
                 runSync({
@@ -2517,7 +2780,7 @@ function SmartMenuShell() {
                   baseUpdatedAt,
                 })
               }
-              onOpenQr={() => handleOpenQr(activeRestaurant)}
+              onOpenQr={() => handleOpenQr(displayedCustomerRestaurant)}
             />
           </main>
         ) : (
@@ -2525,7 +2788,7 @@ function SmartMenuShell() {
             <div className="max-w-md w-full rounded-2xl bg-[#141418] border border-red-800/60 p-8 text-center space-y-4">
               <ShieldAlert className="w-10 h-10 text-red-400 mx-auto" aria-hidden="true" />
               <h1 className="font-display text-3xl font-bold text-white">
-                {activeRestaurant.name}
+                {displayedCustomerRestaurant.name}
               </h1>
               <p className="text-sm font-semibold text-red-300">{t.menu.suspendedTitle}</p>
               <p className="text-sm text-zinc-400 leading-relaxed">{t.menu.suspendedBody}</p>
@@ -2627,7 +2890,11 @@ function SmartMenuShell() {
         </Suspense>
       )}
 
-      <Footer loungeTheme={isCustomerLoungeTheme} onNavigateView={handleNavigateView} />
+      <Footer
+        loungeTheme={isCustomerLoungeTheme}
+        restaurant={displayedCustomerRestaurant}
+        onNavigateView={handleNavigateView}
+      />
 
       {/* Compact Floating Cart Button on Customer View */}
       {activeView === 'customer' && activeRestaurant && activeRestaurant.isActive && (

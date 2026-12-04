@@ -116,8 +116,13 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     >
       {syncStatus === 'offline' ? (
         <>
-          <WifiOff className="w-3.5 h-3.5 text-orange-400 shrink-0" aria-hidden="true" />
-          <span className="text-orange-300 truncate">{t.sync.statusOffline}</span>
+          <WifiOff
+            className={`w-3.5 h-3.5 shrink-0 ${loungeTheme ? 'text-[#D6C5A2]' : 'text-orange-400'}`}
+            aria-hidden="true"
+          />
+          <span className={`truncate ${loungeTheme ? 'text-[#F0E5D0]' : 'text-orange-300'}`}>
+            {t.sync.statusOffline}
+          </span>
           {pendingCount > 0 && (
             <span className="font-mono text-[11px] text-zinc-300 tabular-nums shrink-0">
               ({pendingCount})
@@ -127,10 +132,14 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       ) : syncStatus === 'syncing' ? (
         <>
           <RefreshCw
-            className="w-3.5 h-3.5 text-orange-400 animate-spin shrink-0"
+            className={`w-3.5 h-3.5 animate-spin shrink-0 ${
+              loungeTheme ? 'text-[#D6C5A2]' : 'text-orange-400'
+            }`}
             aria-hidden="true"
           />
-          <span className="text-zinc-200 truncate">{t.sync.statusSyncing}</span>
+          <span className={`truncate ${loungeTheme ? 'text-[#F0E5D0]' : 'text-zinc-200'}`}>
+            {t.sync.statusSyncing}
+          </span>
         </>
       ) : syncStatus === 'error' ? (
         <>
@@ -168,9 +177,15 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       ) : localServerActive ? (
         <>
           <Server className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-          <span className="text-zinc-200 truncate">{t.sync.statusLocalLan}</span>
+          <span className={`truncate ${loungeTheme ? 'text-[#F0E5D0]' : 'text-zinc-200'}`}>
+            {t.sync.statusLocalLan}
+          </span>
           {formattedTime && (
-            <span className="hidden md:inline font-mono text-[11px] text-zinc-400 tabular-nums">
+            <span
+              className={`hidden md:inline font-mono text-[11px] tabular-nums ${
+                loungeTheme ? 'text-[#D6C5A2]' : 'text-zinc-400'
+              }`}
+            >
               · {formattedTime}
             </span>
           )}
@@ -178,9 +193,15 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
       ) : (
         <>
           <Wifi className="w-3.5 h-3.5 text-emerald-400 shrink-0" aria-hidden="true" />
-          <span className="text-zinc-300 truncate">{t.sync.statusOnline}</span>
+          <span className={`truncate ${loungeTheme ? 'text-[#F0E5D0]' : 'text-zinc-300'}`}>
+            {t.sync.statusOnline}
+          </span>
           {formattedTime && (
-            <span className="hidden md:inline font-mono text-[11px] text-zinc-500 tabular-nums">
+            <span
+              className={`hidden md:inline font-mono text-[11px] tabular-nums ${
+                loungeTheme ? 'text-[#D6C5A2]/80' : 'text-zinc-500'
+              }`}
+            >
               · {formattedTime}
             </span>
           )}

@@ -6,11 +6,13 @@ import {
 import { Category, MenuItem, PlatformUser, Restaurant } from '../types/menu';
 
 const DB_NAME = 'smartmenu_qr_offline_db';
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 const STORE_NAME = 'platform_state';
+const VENUE_STORE = 'venue_catalogs';
 const OUTBOX_STORE = 'sync_outbox';
 const RECORD_KEY = 'catalog_v2';
 const LS_FALLBACK_KEY = 'smartmenu_qr_catalog_v2';
+const LS_VENUE_PREFIX = 'smartmenu_qr_venue_v1:';
 const LS_OUTBOX_KEY = 'smartmenu_qr_outbox_v1';
 const LS_LAST_SYNC_KEY = 'smartmenu_qr_last_synced_at_v1';
 
@@ -28,6 +30,15 @@ export interface PlatformState {
   categories: Category[];
   menuItems: MenuItem[];
   users: PlatformUser[];
+  updatedAt: string;
+  baseUpdatedAt?: string;
+}
+
+export interface VenueCatalogSnapshot {
+  slug: string;
+  restaurant: Restaurant;
+  categories: Category[];
+  menuItems: MenuItem[];
   updatedAt: string;
   baseUpdatedAt?: string;
 }
@@ -60,6 +71,14 @@ const DEFAULT_STATE: PlatformState = {
   baseUpdatedAt: new Date().toISOString(),
 };
 
+function normalizeVenueSlug(slug: string): string {
+  return slug.trim().toLowerCase();
+}
+
+export function getVenueLocalStorageKey(slug: string): string {
+  return `${LS_VENUE_PREFIX}${normalizeVenueSlug(slug)}`;
+}
+
 function openDatabase(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     if (typeof window === 'undefined' || !('indexedDB' in window)) {
@@ -71,6 +90,9 @@ function openDatabase(): Promise<IDBDatabase> {
       const db = request.result;
       if (!db.objectStoreNames.contains(STORE_NAME)) {
         db.createObjectStore(STORE_NAME);
+      }
+      if (!db.objectStoreNames.contains(VENUE_STORE)) {
+        db.createObjectStore(VENUE_STORE, { keyPath: 'slug' });
       }
       if (!db.objectStoreNames.contains(OUTBOX_STORE)) {
         db.createObjectStore(OUTBOX_STORE, { keyPath: 'id' });
@@ -103,6 +125,25 @@ function hasLegacyCachedUsers(rawUsers: unknown): boolean {
   return Array.isArray(rawUsers) && rawUsers.length > 0;
 }
 
+function normalizeRestaurantRecord(r: Restaurant): Restaurant {
+  const seedHero = SEED_RESTAURANT_HERO_BY_ID.get(r.id);
+  const heroImage = seedHero && LEGACY_SHARED_IMAGES.has(r.heroImage) ? seedHero : r.heroImage;
+  return {
+    ...r,
+    heroImage,
+    primaryColor: r.primaryColor || '#DC2626',
+    secondaryColor: r.secondaryColor || '#F97316',
+  };
+}
+
+function normalizeMenuItemRecord(item: MenuItem): MenuItem {
+  const seedImage = SEED_ITEM_IMAGE_BY_ID.get(item.id);
+  if (seedImage && LEGACY_SHARED_IMAGES.has(item.image)) {
+    return { ...item, image: seedImage };
+  }
+  return item;
+}
+
 function normalizeState(
   raw: Partial<PlatformState> | undefined
 ): PlatformState | null {
@@ -112,33 +153,68 @@ function normalizeState(
   const now = new Date().toISOString();
 
   return {
-    restaurants: raw.restaurants.map((r) => {
-      const seedHero = SEED_RESTAURANT_HERO_BY_ID.get(r.id);
-      const heroImage =
-        seedHero && LEGACY_SHARED_IMAGES.has(r.heroImage) ? seedHero : r.heroImage;
-      return {
-        ...r,
-        heroImage,
-        primaryColor: r.primaryColor || '#DC2626',
-        secondaryColor: r.secondaryColor || '#F97316',
-      };
-    }),
+    restaurants: raw.restaurants.map(normalizeRestaurantRecord),
     categories:
       Array.isArray(raw.categories) && raw.categories.length > 0
         ? raw.categories
         : INITIAL_CATEGORIES,
-    menuItems: raw.menuItems.map((item) => {
-      const seedImage = SEED_ITEM_IMAGE_BY_ID.get(item.id);
-      if (seedImage && LEGACY_SHARED_IMAGES.has(item.image)) {
-        return { ...item, image: seedImage };
-      }
-      return item;
-    }),
+    menuItems: raw.menuItems.map(normalizeMenuItemRecord),
     // Never store or read user profiles from public browser caches
     users: [],
     updatedAt: raw.updatedAt || now,
     baseUpdatedAt: raw.baseUpdatedAt || raw.updatedAt || now,
   };
+}
+
+function buildVenueSnapshotFromCatalog(
+  restaurant: Restaurant,
+  categories: Category[],
+  menuItems: MenuItem[],
+  updatedAt: string,
+  baseUpdatedAt?: string
+): VenueCatalogSnapshot {
+  const normalizedRest = normalizeRestaurantRecord(restaurant);
+  const slug = normalizeVenueSlug(normalizedRest.slug || normalizedRest.id);
+  const scopedItems = menuItems
+    .filter((item) => item.restaurantId === normalizedRest.id)
+    .map(normalizeMenuItemRecord);
+  const scopedCatIds = new Set(scopedItems.map((i) => i.categoryId));
+  const scopedCategories = categories.filter(
+    (cat) =>
+      cat.restaurantId === normalizedRest.id ||
+      (!cat.restaurantId && scopedCatIds.has(cat.id))
+  );
+  return {
+    slug,
+    restaurant: normalizedRest,
+    categories: scopedCategories,
+    menuItems: scopedItems,
+    updatedAt,
+    baseUpdatedAt: baseUpdatedAt || updatedAt,
+  };
+}
+
+function normalizeVenueSnapshot(
+  raw: Partial<VenueCatalogSnapshot> | undefined
+): VenueCatalogSnapshot | null {
+  if (
+    !raw ||
+    !raw.restaurant ||
+    !raw.restaurant.id ||
+    !raw.restaurant.slug ||
+    !Array.isArray(raw.categories) ||
+    !Array.isArray(raw.menuItems)
+  ) {
+    return null;
+  }
+  const now = new Date().toISOString();
+  return buildVenueSnapshotFromCatalog(
+    raw.restaurant,
+    raw.categories,
+    raw.menuItems,
+    raw.updatedAt || now,
+    raw.baseUpdatedAt || raw.updatedAt || now
+  );
 }
 
 export function getLastSyncedAt(): string | null {
@@ -154,6 +230,152 @@ export function setLastSyncedAt(iso: string): void {
   if (typeof window === 'undefined') return;
   try {
     window.localStorage.setItem(LS_LAST_SYNC_KEY, iso);
+  } catch {
+    // Ignore
+  }
+}
+
+export function loadVenueSnapshotSync(slug: string): VenueCatalogSnapshot | null {
+  if (typeof window === 'undefined' || !slug) return null;
+  const cleanSlug = normalizeVenueSlug(slug);
+  if (!cleanSlug) return null;
+  try {
+    const raw = window.localStorage.getItem(getVenueLocalStorageKey(cleanSlug));
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<VenueCatalogSnapshot>;
+      const normalized = normalizeVenueSnapshot(parsed);
+      if (normalized && normalizeVenueSlug(normalized.restaurant.slug) === cleanSlug) {
+        return normalized;
+      }
+    }
+  } catch {
+    // Ignore storage read failure
+  }
+
+  // Safe migration bridge: check legacy catalog snapshot ONLY if it already contains this exact slug
+  const legacy = loadCachedSnapshotSync(false);
+  if (legacy) {
+    const matched = legacy.restaurants.find((r) => normalizeVenueSlug(r.slug) === cleanSlug);
+    if (matched) {
+      return buildVenueSnapshotFromCatalog(
+        matched,
+        legacy.categories,
+        legacy.menuItems,
+        legacy.updatedAt,
+        legacy.baseUpdatedAt
+      );
+    }
+  }
+  return null;
+}
+
+export async function loadVenueState(slug: string): Promise<VenueCatalogSnapshot | null> {
+  const cleanSlug = normalizeVenueSlug(slug);
+  if (!cleanSlug) return null;
+
+  try {
+    const db = await openDatabase();
+    const record = await new Promise<Partial<VenueCatalogSnapshot> | undefined>((resolve, reject) => {
+      const tx = db.transaction(VENUE_STORE, 'readonly');
+      const store = tx.objectStore(VENUE_STORE);
+      const req = store.get(cleanSlug);
+      req.onsuccess = () => resolve(req.result as Partial<VenueCatalogSnapshot> | undefined);
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+    const normalized = normalizeVenueSnapshot(record);
+    if (normalized && normalizeVenueSlug(normalized.restaurant.slug) === cleanSlug) {
+      try {
+        window.localStorage.setItem(getVenueLocalStorageKey(cleanSlug), JSON.stringify(normalized));
+      } catch {
+        // Ignore storage quota error
+      }
+      return normalized;
+    }
+  } catch {
+    // Fallback to localStorage below
+  }
+
+  const syncFallback = loadVenueSnapshotSync(cleanSlug);
+  if (syncFallback) {
+    return syncFallback;
+  }
+
+  // Last non-destructive bridge: check full IndexedDB platform_state ONLY for this exact slug
+  try {
+    const full = await loadPlatformState(false);
+    const matched = full.restaurants.find((r) => normalizeVenueSlug(r.slug) === cleanSlug);
+    if (matched) {
+      const migrated = buildVenueSnapshotFromCatalog(
+        matched,
+        full.categories,
+        full.menuItems,
+        full.updatedAt,
+        full.baseUpdatedAt
+      );
+      await saveVenueState(migrated);
+      return migrated;
+    }
+  } catch {
+    // Ignore
+  }
+
+  return null;
+}
+
+export async function saveVenueState(
+  venue: Omit<VenueCatalogSnapshot, 'slug'> & { slug?: string }
+): Promise<VenueCatalogSnapshot> {
+  const now = venue.updatedAt || new Date().toISOString();
+  const normalized = buildVenueSnapshotFromCatalog(
+    venue.restaurant,
+    venue.categories,
+    venue.menuItems,
+    now,
+    venue.baseUpdatedAt || now
+  );
+
+  try {
+    window.localStorage.setItem(getVenueLocalStorageKey(normalized.slug), JSON.stringify(normalized));
+  } catch {
+    // Ignore storage quota restrictions
+  }
+
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VENUE_STORE, 'readwrite');
+      const store = tx.objectStore(VENUE_STORE);
+      const req = store.put(normalized);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
+  } catch {
+    // localStorage already persisted
+  }
+
+  return normalized;
+}
+
+export async function deleteVenueState(slug: string): Promise<void> {
+  const cleanSlug = normalizeVenueSlug(slug);
+  if (!cleanSlug) return;
+  try {
+    window.localStorage.removeItem(getVenueLocalStorageKey(cleanSlug));
+  } catch {
+    // Ignore
+  }
+  try {
+    const db = await openDatabase();
+    await new Promise<void>((resolve, reject) => {
+      const tx = db.transaction(VENUE_STORE, 'readwrite');
+      const store = tx.objectStore(VENUE_STORE);
+      const req = store.delete(cleanSlug);
+      req.onsuccess = () => resolve();
+      req.onerror = () => reject(req.error);
+    });
+    db.close();
   } catch {
     // Ignore
   }
@@ -245,14 +467,16 @@ export async function loadPlatformState(allowSeedFallback = true): Promise<Platf
 }
 
 export async function savePlatformState(state: PlatformState): Promise<PlatformState> {
+  const now = state.updatedAt || new Date().toISOString();
+  const baseUpdatedAt = state.baseUpdatedAt || now;
   const payload: PlatformState = {
     restaurants: state.restaurants,
     categories: state.categories,
     menuItems: state.menuItems,
     // Never write user profiles to localStorage or IndexedDB public catalog cache
     users: [],
-    updatedAt: state.updatedAt || new Date().toISOString(),
-    baseUpdatedAt: state.baseUpdatedAt || state.updatedAt || new Date().toISOString(),
+    updatedAt: now,
+    baseUpdatedAt,
   };
 
   try {
@@ -261,14 +485,29 @@ export async function savePlatformState(state: PlatformState): Promise<PlatformS
     // Ignore storage quota issues on fallback
   }
 
+  // Keep per-restaurant isolated snapshots synchronized so direct QR scans hydrate synchronously
+  const venueSnapshots = payload.restaurants.map((rest) =>
+    buildVenueSnapshotFromCatalog(rest, payload.categories, payload.menuItems, now, baseUpdatedAt)
+  );
+  for (const snap of venueSnapshots) {
+    try {
+      window.localStorage.setItem(getVenueLocalStorageKey(snap.slug), JSON.stringify(snap));
+    } catch {
+      // Ignore storage quota issues per-venue
+    }
+  }
+
   try {
     const db = await openDatabase();
     await new Promise<void>((resolve, reject) => {
-      const tx = db.transaction(STORE_NAME, 'readwrite');
-      const store = tx.objectStore(STORE_NAME);
-      const req = store.put(payload, RECORD_KEY);
-      req.onsuccess = () => resolve();
-      req.onerror = () => reject(req.error);
+      const tx = db.transaction([STORE_NAME, VENUE_STORE], 'readwrite');
+      tx.objectStore(STORE_NAME).put(payload, RECORD_KEY);
+      const venueStore = tx.objectStore(VENUE_STORE);
+      for (const snap of venueSnapshots) {
+        venueStore.put(snap);
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
     });
     db.close();
   } catch {

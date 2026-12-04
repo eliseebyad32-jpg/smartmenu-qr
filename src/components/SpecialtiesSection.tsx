@@ -104,6 +104,7 @@ export const SpecialtiesSection: React.FC<SpecialtiesSectionProps> = ({
                   variant="thumb"
                   width={112}
                   height={112}
+                  loungeTheme={loungeTheme}
                   className="w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04]"
                 />
               </div>

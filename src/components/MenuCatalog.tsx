@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Ban, CheckCircle2, Flame, Plus, Search, SlidersHorizontal, X } from 'lucide-react';
+import { Ban, CheckCircle2, Flame, Plus, RefreshCw, Search, SlidersHorizontal, X } from 'lucide-react';
 import { useCart } from '../context/CartContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
@@ -15,6 +15,7 @@ interface MenuCatalogProps {
   restaurant: Restaurant;
   items: MenuItem[];
   categories: Category[];
+  isInitialLoading?: boolean;
   onSelectDish: (dish: MenuItem) => void;
 }
 
@@ -22,6 +23,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
   restaurant,
   items,
   categories,
+  isInitialLoading = false,
   onSelectDish,
 }) => {
   const { t, pick, formatFC } = useLanguage();
@@ -294,7 +296,30 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
         )}
 
         {/* Horizontal Compact Product Cards */}
-        {filteredItems.length === 0 ? (
+        {isInitialLoading && items.length === 0 ? (
+          <div
+            role="status"
+            aria-live="polite"
+            className={
+              loungeTheme
+                ? 'rounded-2xl bg-[#F0E5D0] border border-[#71877D]/45 p-8 text-center max-w-lg mx-auto my-6 shadow-sm space-y-3'
+                : 'rounded-2xl bg-[#141418] border border-zinc-800 p-8 text-center max-w-lg mx-auto my-6 space-y-3'
+            }
+          >
+            <RefreshCw
+              className={`w-6 h-6 animate-spin mx-auto ${
+                loungeTheme ? 'text-[#263D35]' : 'text-orange-400'
+              }`}
+              aria-hidden="true"
+            />
+            <p className={`text-base font-semibold ${loungeTheme ? 'text-[#263D35]' : 'text-white'}`}>
+              {t.menu.loadingMenu}
+            </p>
+            <p className={`text-xs ${loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'}`}>
+              {t.menu.loadingOfflineHint}
+            </p>
+          </div>
+        ) : filteredItems.length === 0 ? (
           <div
             className={
               loungeTheme
@@ -369,6 +394,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                     variant="thumb"
                     width={112}
                     height={112}
+                    loungeTheme={loungeTheme}
                     className={`w-full h-full object-cover transition-transform duration-200 group-hover:scale-[1.04] ${
                       dish.isAvailable ? '' : 'grayscale-[55%]'
                     }`}

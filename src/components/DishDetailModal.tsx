@@ -20,7 +20,7 @@ export const DishDetailModal: React.FC<DishDetailModalProps> = ({
   categories,
   onClose,
 }) => {
-  const { t, pick, formatFC } = useLanguage();
+  const { t, pick, formatFC, language } = useLanguage();
   const { addToCart } = useCart();
   const { showToast } = useToast();
   const [quantity, setQuantity] = useState(1);
@@ -86,6 +86,7 @@ export const DishDetailModal: React.FC<DishDetailModalProps> = ({
             alt={pick(dish.name)}
             variant="medium"
             priority
+            loungeTheme={loungeTheme}
             className="w-full h-full object-cover"
           />
           <button
@@ -224,7 +225,11 @@ export const DishDetailModal: React.FC<DishDetailModalProps> = ({
           >
             <div>
               <p className={`text-xs ${loungeTheme ? 'text-[#543D2E]' : 'text-zinc-400'}`}>
-                {t.menu.priceLabel}
+                {restaurant.id === 'rocomamas-lubumbashi' || (restaurant.isDemo && !loungeTheme)
+                  ? t.menu.priceLabel
+                  : language === 'fr'
+                  ? 'Prix'
+                  : 'Price'}
               </p>
               <p
                 style={loungeTheme ? undefined : { color: restaurant.secondaryColor || '#F97316' }}

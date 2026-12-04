@@ -2,10 +2,9 @@ import { resolvePreferredImageUrl } from '../components/CulinaryImage';
 import { MenuItem, Restaurant } from '../types/menu';
 import { isTiptopLoungeTheme, TIPTOP_DEFAULT_HERO_IMAGE } from '../utils/restaurantTheme';
 
-const LOCAL_IMAGES_CACHE = 'smartmenu-local-images-v1';
-const LOCAL_UPLOADS_CACHE = 'smartmenu-local-uploads-v1';
-const SUPABASE_IMAGES_CACHE = 'smartmenu-supabase-images-v1';
 const CONSULTED_SLUGS_KEY = 'smartmenu_qr_consulted_slugs_v1';
+const GOOGLE_FONTS_CSS_CACHE = 'google-fonts-cache';
+const GSTATIC_FONTS_CACHE = 'gstatic-fonts-cache';
 
 interface ConsultedMenuMeta {
   slug: string;
@@ -13,12 +12,13 @@ interface ConsultedMenuMeta {
   cachedAt: string;
 }
 
-function getTargetCacheName(url: string): string {
-  if (url.includes('.supabase.co/storage/')) return SUPABASE_IMAGES_CACHE;
-  if (url.startsWith('/local-uploads/') || url.startsWith('/local-cache/')) {
-    return LOCAL_UPLOADS_CACHE;
-  }
-  return LOCAL_IMAGES_CACHE;
+export function getRestaurantMediaCacheName(slug: string): string {
+  const safe = slug
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '');
+  return `smartmenu-media-${safe || 'default'}-v1`;
 }
 
 function isSaveDataEnabled(): boolean {
@@ -73,22 +73,24 @@ export function removeConsultedRestaurant(restaurantId: string): void {
   }
 }
 
-async function cacheImageUrlIfMissing(url: string): Promise<boolean> {
+export async function deleteRestaurantMediaCache(slug: string): Promise<void> {
+  if (typeof window === 'undefined' || !('caches' in window) || !slug) return;
+  try {
+    await window.caches.delete(getRestaurantMediaCacheName(slug));
+  } catch {
+    // Ignore cache cleanup errors
+  }
+}
+
+async function cacheImageUrlIfMissing(url: string, cacheName: string): Promise<boolean> {
   if (!url || url.startsWith('data:') || typeof window === 'undefined' || !('caches' in window)) {
     return true;
   }
 
   try {
-    const cacheName = getTargetCacheName(url);
     const cache = await window.caches.open(cacheName);
-    const existing = await cache.match(url);
+    const existing = await cache.match(url, { ignoreSearch: false });
     if (existing) return true;
-
-    // Local thumbnails are already precached by Workbox under ?__WB_REVISION__
-    if (url.startsWith('/src/assets/images/') && url.endsWith('-thumb.webp')) {
-      const precached = await window.caches.match(url, { ignoreSearch: true });
-      if (precached) return true;
-    }
 
     const isCrossOrigin = url.startsWith('http') && !url.startsWith(window.location.origin);
     try {
@@ -120,15 +122,75 @@ async function cacheImageUrlIfMissing(url: string): Promise<boolean> {
   }
 }
 
+let fontsPrefetchAttempted = false;
+
+async function warmGoogleFontsCache(): Promise<void> {
+  if (
+    fontsPrefetchAttempted ||
+    typeof window === 'undefined' ||
+    typeof document === 'undefined' ||
+    !navigator.onLine ||
+    !('caches' in window)
+  ) {
+    return;
+  }
+  fontsPrefetchAttempted = true;
+  try {
+    const fontLinks = Array.from(
+      document.querySelectorAll<HTMLLinkElement>('link[href*="fonts.googleapis.com"]')
+    ).map((l) => l.href);
+    if (fontLinks.length === 0) return;
+
+    const cssCache = await window.caches.open(GOOGLE_FONTS_CSS_CACHE);
+    const woffCache = await window.caches.open(GSTATIC_FONTS_CACHE);
+    const fontUrls = new Set<string>();
+
+    for (const cssUrl of fontLinks) {
+      let cssResponse = await cssCache.match(cssUrl);
+      if (!cssResponse) {
+        const fetched = await fetch(cssUrl, { mode: 'cors', credentials: 'omit' }).catch(
+          () => null
+        );
+        if (fetched && fetched.ok) {
+          await cssCache.put(cssUrl, fetched.clone());
+          cssResponse = fetched;
+        }
+      }
+      if (cssResponse && cssResponse.ok) {
+        const cssText = await cssResponse.clone().text().catch(() => '');
+        const matches = cssText.match(/https:\/\/fonts\.gstatic\.com\/[^)"'\s]+/g);
+        if (matches) {
+          for (const u of matches) fontUrls.add(u);
+        }
+      }
+    }
+
+    for (const fontUrl of fontUrls) {
+      const existing = await woffCache.match(fontUrl);
+      if (existing) continue;
+      const fetched = await fetch(fontUrl, { mode: 'cors', credentials: 'omit' }).catch(
+        () => null
+      );
+      if (fetched && (fetched.ok || fetched.type === 'opaque')) {
+        await woffCache.put(fontUrl, fetched.clone());
+      }
+    }
+  } catch {
+    // Optional font cache warmup failure should never block menu UX
+  }
+}
+
 const activePrefetches = new Set<string>();
 
 export function resetMediaPrefetchState(): void {
   activePrefetches.clear();
+  fontsPrefetchAttempted = false;
 }
 
 /**
- * Downloads and stores menu photos (hero, logo, and dish WebPs or Supabase/local assets)
- * in Cache Storage right after initial render so subsequent offline QR scans render complete visuals.
+ * Downloads and stores ONLY the active restaurant's menu photos (hero, logo, and dish WebPs
+ * or Supabase/local assets) into an isolated per-restaurant Cache Storage bucket so offline QR
+ * rescans never mix data or visuals across restaurants.
  */
 export function scheduleRestaurantMediaCaching(
   restaurant: Restaurant,
@@ -147,11 +209,12 @@ export function scheduleRestaurantMediaCaching(
 
   if (isSaveDataEnabled()) return;
 
+  const targetCacheName = getRestaurantMediaCacheName(restaurant.slug || restaurant.id);
   const scopedItems = items.filter((item) => item.restaurantId === restaurant.id);
   const imageDigest = scopedItems.map((item) => `${item.id}:${item.image}`).join('|');
   const effectiveHeroImage =
     restaurant.heroImage || (isTiptopLoungeTheme(restaurant) ? TIPTOP_DEFAULT_HERO_IMAGE : '');
-  const signature = `${restaurant.id}:${restaurant.updatedAt ?? ''}:${effectiveHeroImage}:${restaurant.logoUrl ?? ''}:${imageDigest}`;
+  const signature = `${targetCacheName}:${restaurant.updatedAt ?? ''}:${effectiveHeroImage}:${restaurant.logoUrl ?? ''}:${imageDigest}`;
   if (activePrefetches.has(signature)) return;
   activePrefetches.add(signature);
 
@@ -178,13 +241,14 @@ export function scheduleRestaurantMediaCaching(
 
   const queue = [...priorityUrls, ...secondaryUrls];
   const runQueue = async () => {
+    void warmGoogleFontsCache();
     let hasFailure = false;
     const concurrency = 4;
     const workers = Array.from({ length: concurrency }, async () => {
       while (queue.length > 0 && navigator.onLine) {
         const nextUrl = queue.shift();
         if (nextUrl) {
-          const ok = await cacheImageUrlIfMissing(nextUrl);
+          const ok = await cacheImageUrlIfMissing(nextUrl, targetCacheName);
           if (!ok) hasFailure = true;
         }
       }

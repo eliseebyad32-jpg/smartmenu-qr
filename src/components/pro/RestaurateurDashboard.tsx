@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
+  BellRing,
   Check,
   Copy,
   Download,
@@ -10,10 +11,12 @@ import {
   QrCode,
   Save,
   Wifi,
+  X,
 } from 'lucide-react';
 import QRCode from 'qrcode';
 import { useLanguage } from '../../context/LanguageContext';
 import { useToast } from '../../context/ToastContext';
+import { useRestaurantOrders } from '../../hooks/useRestaurantOrders';
 import {
   fetchLocalServerInfo,
   fetchLocalWifiConfig,
@@ -30,7 +33,9 @@ import {
   readStoredDualQrSettings,
   WifiSecurityMode,
 } from '../../utils/dualQr';
+import { isOrderMessagingEnabled } from '../../utils/restaurantTheme';
 import { ProductManager } from './ProductManager';
+import { RestaurateurMessagingBox } from './RestaurateurMessagingBox';
 
 interface RestaurateurDashboardProps {
   restaurant: Restaurant;
@@ -82,6 +87,14 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
   const [lanBaseUrl, setLanBaseUrl] = useState<string | null>(null);
   const [localServerActive, setLocalServerActive] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [messagingOpen, setMessagingOpen] = useState(false);
+
+  const messagingEnabled = isOrderMessagingEnabled(restaurant);
+  const ordersState = useRestaurantOrders({
+    restaurantId: restaurant.id,
+    restaurantName: restaurant.name,
+    enabled: messagingEnabled,
+  });
 
   const [settings, setSettings] = useState<DualQrSettings>(() =>
     readStoredDualQrSettings(restaurant.id)
@@ -89,6 +102,7 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
 
   useEffect(() => {
     setSettings(readStoredDualQrSettings(restaurant.id));
+    setMessagingOpen(false);
   }, [restaurant.id]);
 
   useEffect(() => {
@@ -302,6 +316,58 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
         </button>
       </div>
 
+      {/* Live Visual Incoming Order Alert Banner */}
+      {messagingEnabled && ordersState.latestIncomingOrder && (
+        <div
+          role="status"
+          className="rounded-2xl bg-red-600 text-white px-4 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 border border-red-400/50"
+        >
+          <div className="flex items-center gap-3 min-w-0">
+            <div className="w-9 h-9 rounded-xl bg-white/15 flex items-center justify-center shrink-0">
+              <BellRing className="w-5 h-5" aria-hidden="true" />
+            </div>
+            <div className="min-w-0">
+              <p className="text-sm font-extrabold tracking-wide uppercase">
+                {t.pro.messagingNewOrderBanner} · {t.pro.messagingOrderPrefix}{' '}
+                {ordersState.latestIncomingOrder.tableNumber}
+              </p>
+              <p className="text-xs text-red-100 tabular-nums">
+                {t.pro.messagingTotalLabel} :{' '}
+                {formatFC(ordersState.latestIncomingOrder.totalFc)}
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                void ordersState.unlockAudioOnly();
+                setTab('products');
+                setMessagingOpen(true);
+                ordersState.dismissBanner();
+                window.setTimeout(() => {
+                  document
+                    .getElementById('restaurateur-messaging-box')
+                    ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+                }, 60);
+              }}
+              className="min-h-[36px] px-3.5 rounded-xl bg-white text-red-700 hover:bg-red-50 text-xs font-extrabold cursor-pointer"
+            >
+              {t.pro.messagingTitle}
+            </button>
+            <button
+              type="button"
+              onClick={ordersState.dismissBanner}
+              aria-label={t.menu.close}
+              className="w-9 h-9 rounded-xl bg-white/15 hover:bg-white/25 flex items-center justify-center cursor-pointer"
+            >
+              <X className="w-4 h-4" aria-hidden="true" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Sub-navigation Tabs (Products & Categories + Dual QR Codes) */}
       <div className="flex flex-wrap items-center gap-2 border-b border-zinc-800 pb-4">
         <button
@@ -331,17 +397,44 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
       </div>
 
       {tab === 'products' && (
-        <ProductManager
-          restaurant={restaurant}
-          categories={categories}
-          items={menuItems}
-          onSaveItem={onSaveItem}
-          onDeleteItem={onDeleteItem}
-          onToggleAvailability={onToggleAvailability}
-          onAddCategory={onAddCategory}
-          onUpdateCategory={onUpdateCategory}
-          onDeleteCategory={onDeleteCategory}
-        />
+        <div className="space-y-6">
+          <ProductManager
+            restaurant={restaurant}
+            categories={categories}
+            items={menuItems}
+            onSaveItem={onSaveItem}
+            onDeleteItem={onDeleteItem}
+            onToggleAvailability={onToggleAvailability}
+            onAddCategory={onAddCategory}
+            onUpdateCategory={onUpdateCategory}
+            onDeleteCategory={onDeleteCategory}
+          />
+
+          {messagingEnabled && (
+            <RestaurateurMessagingBox
+              orders={ordersState.orders}
+              unreadCount={ordersState.unreadCount}
+              loading={ordersState.loading}
+              refreshing={ordersState.refreshing}
+              error={ordersState.error}
+              updatingOrderIds={ordersState.updatingOrderIds}
+              markingAllRead={ordersState.markingAllRead}
+              soundStatus={ordersState.soundStatus}
+              notifStatus={ordersState.notifStatus}
+              isOpen={messagingOpen}
+              onToggleOpen={() => {
+                void ordersState.unlockAudioOnly();
+                setMessagingOpen((prev) => !prev);
+              }}
+              onRefresh={() => void ordersState.refreshOrders({ manual: true, notifyNew: true })}
+              onEnableAlerts={() => void ordersState.enableAlerts()}
+              onToggleOrderRead={(orderId, nextRead) =>
+                void ordersState.toggleOrderRead(orderId, nextRead)
+              }
+              onMarkAllRead={() => void ordersState.markAllOrdersRead()}
+            />
+          )}
+        </div>
       )}
 
       {tab === 'qr' && (

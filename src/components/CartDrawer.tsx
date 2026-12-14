@@ -1,10 +1,13 @@
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
+  AlertCircle,
   Check,
+  CheckCircle2,
   Copy,
   Info,
   Minus,
   Plus,
+  Send,
   ShoppingBag,
   Trash2,
   X,
@@ -12,8 +15,9 @@ import {
 import { useCart } from '../context/CartContext';
 import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
-import { Restaurant } from '../types/menu';
-import { isTiptopLoungeTheme } from '../utils/restaurantTheme';
+import { placeTableOrderInSupabase } from '../services/supabaseData';
+import { Restaurant, RestaurantOrder } from '../types/menu';
+import { isOrderMessagingEnabled, isTiptopLoungeTheme } from '../utils/restaurantTheme';
 import { CulinaryImage } from './CulinaryImage';
 
 interface CartDrawerProps {
@@ -34,15 +38,28 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     updateItemNote,
     removeFromCart,
     setOrderNotes,
+    setTableNumber,
     clearCart,
   } = useCart();
   const { showToast } = useToast();
   const [copiedSummary, setCopiedSummary] = useState(false);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [orderError, setOrderError] = useState<string | null>(null);
+  const [submittedOrder, setSubmittedOrder] = useState<RestaurantOrder | null>(null);
+  const tableInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!isOpen) {
+      setOrderError(null);
+      setSubmittedOrder(null);
+    }
+  }, [isOpen, restaurant.id]);
 
   if (!isOpen) return null;
 
   const loungeTheme = isTiptopLoungeTheme(restaurant);
-  const { items, orderNotes } = getCart(restaurant.id);
+  const orderEnabled = isOrderMessagingEnabled(restaurant);
+  const { items, orderNotes, tableNumber } = getCart(restaurant.id);
   const totalFC = items.reduce((sum, c) => sum + c.item.priceFC * c.quantity, 0);
 
   const buildOrderSummaryText = () => {
@@ -70,6 +87,42 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       window.setTimeout(() => setCopiedSummary(false), 2500);
     } catch {
       showToast(t.cart.summaryCopied, 'info');
+    }
+  };
+
+  const handlePlaceOrder = async () => {
+    if (submittingOrder || items.length === 0) return;
+    setOrderError(null);
+
+    const cleanTable = tableNumber.trim();
+    if (!cleanTable) {
+      setOrderError(t.cart.tableNumberRequired);
+      showToast(t.cart.tableNumberRequired, 'error');
+      tableInputRef.current?.focus();
+      return;
+    }
+
+    setSubmittingOrder(true);
+    try {
+      const placed = await placeTableOrderInSupabase({
+        restaurantId: restaurant.id,
+        tableNumber: cleanTable,
+        items: items.map((c) => ({
+          itemId: c.item.id,
+          quantity: c.quantity,
+          note: c.note,
+        })),
+      });
+      setSubmittedOrder(placed);
+      clearCart(restaurant.id);
+      showToast(`${t.cart.orderSentTitle} (Table ${placed.tableNumber})`);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message ? err.message : t.toast.supabaseError;
+      setOrderError(msg);
+      showToast(msg, 'error');
+    } finally {
+      setSubmittingOrder(false);
     }
   };
 
@@ -107,7 +160,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                   loungeTheme ? 'text-[#263D35]' : 'text-white'
                 }`}
               >
-                {t.cart.title}
+                {orderEnabled ? t.cart.orderTitle : t.cart.title}
               </h2>
               <p className={`text-xs ${loungeTheme ? 'text-[#543D2E]' : 'text-zinc-400'}`}>
                 {restaurant.name}
@@ -130,7 +183,96 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
 
         {/* Cart Items */}
         <div className="flex-1 overflow-y-auto p-5 space-y-4">
-          {items.length === 0 ? (
+          {orderEnabled && submittedOrder && items.length === 0 ? (
+            <div
+              className={
+                loungeTheme
+                  ? 'rounded-2xl bg-[#E6D7B8] border border-[#263D35]/35 p-6 space-y-4 text-center'
+                  : 'rounded-2xl bg-[#18181D] border border-emerald-500/40 p-6 space-y-4 text-center'
+              }
+            >
+              <CheckCircle2
+                className={`w-11 h-11 mx-auto ${
+                  loungeTheme ? 'text-[#263D35]' : 'text-emerald-400'
+                }`}
+                aria-hidden="true"
+              />
+              <div className="space-y-1">
+                <h3
+                  className={`font-display text-2xl font-bold ${
+                    loungeTheme ? 'text-[#263D35]' : 'text-white'
+                  }`}
+                >
+                  {t.cart.orderSentTitle}
+                </h3>
+                <p className={`text-sm ${loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-300'}`}>
+                  {t.cart.orderSentBody}
+                </p>
+              </div>
+
+              <div
+                className={
+                  loungeTheme
+                    ? 'rounded-xl bg-[#F0E5D0] border border-[#71877D]/45 p-4 text-left space-y-2'
+                    : 'rounded-xl bg-zinc-900 border border-zinc-800 p-4 text-left space-y-2'
+                }
+              >
+                <p
+                  className={`text-xs font-bold tracking-wide uppercase ${
+                    loungeTheme ? 'text-[#263D35]' : 'text-orange-400'
+                  }`}
+                >
+                  {t.pro.messagingOrderPrefix} {submittedOrder.tableNumber}
+                </p>
+                <ul className="space-y-1 text-xs">
+                  {submittedOrder.items.map((line, idx) => (
+                    <li
+                      key={`${line.itemId}-${idx}`}
+                      className={`flex items-center justify-between gap-2 ${
+                        loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-200'
+                      }`}
+                    >
+                      <span>
+                        {line.quantity} × {pick(line.name)}
+                      </span>
+                      <span className="font-mono tabular-nums">
+                        {formatFC(line.lineTotalFc)}
+                      </span>
+                    </li>
+                  ))}
+                </ul>
+                <div
+                  className={`pt-2 border-t flex items-center justify-between text-sm font-bold ${
+                    loungeTheme
+                      ? 'border-[#71877D]/35 text-[#263D35]'
+                      : 'border-zinc-800 text-white'
+                  }`}
+                >
+                  <span>{t.pro.messagingTotalLabel}</span>
+                  <span className="font-mono tabular-nums">
+                    {formatFC(submittedOrder.totalFc)}
+                  </span>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => setSubmittedOrder(null)}
+                style={
+                  loungeTheme
+                    ? undefined
+                    : { backgroundColor: restaurant.primaryColor || '#DC2626' }
+                }
+                className={
+                  loungeTheme
+                    ? 'w-full min-h-[44px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] text-sm font-semibold text-[#F0E5D0] cursor-pointer'
+                    : 'w-full min-h-[44px] px-4 rounded-xl text-sm font-semibold text-white hover:opacity-90 cursor-pointer'
+                }
+              >
+                {t.cart.orderNewBtn}
+              </button>
+            </div>
+          ) : items.length === 0 ? (
             <div className="text-center py-16 px-4">
               <ShoppingBag
                 className={`w-10 h-10 mx-auto mb-3 ${
@@ -265,61 +407,88 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 ))}
               </div>
 
-              {/* General Order Remarks */}
-              <div
-                className={`pt-3 border-t ${
-                  loungeTheme ? 'border-[#71877D]/35' : 'border-zinc-800/80'
-                }`}
-              >
-                <label
-                  htmlFor="order-remarks"
-                  className={`block text-xs font-semibold mb-1.5 ${
-                    loungeTheme ? 'text-[#263D35]' : 'text-zinc-300'
+              {orderEnabled ? (
+                <div
+                  className={`pt-3 border-t space-y-3 ${
+                    loungeTheme ? 'border-[#71877D]/35' : 'border-zinc-800/80'
                   }`}
                 >
-                  {t.cart.orderNotesLabel}
-                </label>
-                <textarea
-                  id="order-remarks"
-                  rows={2}
-                  value={orderNotes}
-                  onChange={(e) => setOrderNotes(restaurant.id, e.target.value)}
-                  placeholder={t.cart.orderNotesPlaceholder}
-                  className={
-                    loungeTheme
-                      ? 'w-full p-3 rounded-xl bg-[#E6D7B8] border border-[#71877D]/55 text-sm text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
-                      : 'w-full p-3 rounded-xl bg-[#18181D] border border-zinc-800 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
-                  }
-                />
-              </div>
+                  <div>
+                    <label
+                      htmlFor="order-table-number"
+                      className={`block text-xs font-semibold mb-1.5 ${
+                        loungeTheme ? 'text-[#263D35]' : 'text-zinc-300'
+                      }`}
+                    >
+                      {t.cart.tableNumberLabel} *
+                    </label>
+                    <input
+                      ref={tableInputRef}
+                      id="order-table-number"
+                      type="text"
+                      required
+                      maxLength={40}
+                      value={tableNumber}
+                      onChange={(e) => {
+                        setOrderError(null);
+                        setTableNumber(restaurant.id, e.target.value);
+                      }}
+                      placeholder={t.cart.tableNumberPlaceholder}
+                      className={
+                        loungeTheme
+                          ? 'w-full min-h-[44px] px-3.5 rounded-xl bg-[#E6D7B8] border border-[#71877D]/55 text-sm font-semibold text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
+                          : 'w-full min-h-[44px] px-3.5 rounded-xl bg-[#18181D] border border-zinc-800 text-sm font-semibold text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
+                      }
+                    />
+                  </div>
 
-              {/* Honest No-Live-Receiver Notice */}
-              <div
-                className={
-                  loungeTheme
-                    ? 'rounded-xl bg-[#E6D7B8] border border-[#71877D]/55 p-3.5 flex items-start gap-2.5 text-xs text-[#3E2A1E] leading-relaxed'
-                    : 'rounded-xl bg-zinc-900/90 border border-orange-500/35 p-3.5 flex items-start gap-2.5 text-xs text-zinc-300 leading-relaxed'
-                }
-              >
-                <Info
-                  className={`w-4 h-4 shrink-0 mt-0.5 ${
-                    loungeTheme ? 'text-[#263D35]' : 'text-orange-400'
-                  }`}
-                  aria-hidden="true"
-                />
-                <div>
-                  <p
-                    className={`font-semibold ${
-                      loungeTheme ? 'text-[#263D35]' : 'text-orange-300'
-                    }`}
-                  >
-                    {t.cart.demoWarningTitle}
-                  </p>
-                  <p className={`mt-0.5 ${loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'}`}>
-                    {t.cart.demoWarningBody}
-                  </p>
+                  {orderError && (
+                    <div
+                      role="alert"
+                      className={
+                        loungeTheme
+                          ? 'rounded-xl bg-[#7C2D12]/10 border border-[#7C2D12]/40 px-3.5 py-2.5 text-xs text-[#7C2D12] flex items-start gap-2'
+                          : 'rounded-xl bg-red-950/60 border border-red-700/60 px-3.5 py-2.5 text-xs text-red-200 flex items-start gap-2'
+                      }
+                    >
+                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                      <span>{orderError}</span>
+                    </div>
+                  )}
                 </div>
-              </div>
+              ) : (
+                <>
+                  {/* General Order Remarks (preserved for other restaurants) */}
+                  <div className="pt-3 border-t border-zinc-800/80">
+                    <label
+                      htmlFor="order-remarks"
+                      className="block text-xs font-semibold mb-1.5 text-zinc-300"
+                    >
+                      {t.cart.orderNotesLabel}
+                    </label>
+                    <textarea
+                      id="order-remarks"
+                      rows={2}
+                      value={orderNotes}
+                      onChange={(e) => setOrderNotes(restaurant.id, e.target.value)}
+                      placeholder={t.cart.orderNotesPlaceholder}
+                      className="w-full p-3 rounded-xl bg-[#18181D] border border-zinc-800 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
+                    />
+                  </div>
+
+                  {/* Honest No-Live-Receiver Notice (preserved for other restaurants) */}
+                  <div className="rounded-xl bg-zinc-900/90 border border-orange-500/35 p-3.5 flex items-start gap-2.5 text-xs text-zinc-300 leading-relaxed">
+                    <Info
+                      className="w-4 h-4 shrink-0 mt-0.5 text-orange-400"
+                      aria-hidden="true"
+                    />
+                    <div>
+                      <p className="font-semibold text-orange-300">{t.cart.demoWarningTitle}</p>
+                      <p className="mt-0.5 text-zinc-400">{t.cart.demoWarningBody}</p>
+                    </div>
+                  </div>
+                </>
+              )}
             </>
           )}
         </div>
@@ -363,32 +532,55 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 {t.cart.clearCart}
               </button>
 
-              <button
-                type="button"
-                onClick={handleCopySummary}
-                style={
-                  loungeTheme
-                    ? undefined
-                    : { backgroundColor: restaurant.primaryColor || '#DC2626' }
-                }
-                className={
-                  loungeTheme
-                    ? 'inline-flex items-center justify-center gap-2 min-h-[44px] px-3 rounded-lg bg-[#263D35] hover:bg-[#1D3029] text-xs sm:text-sm font-semibold text-[#F0E5D0] transition-colors cursor-pointer'
-                    : 'inline-flex items-center justify-center gap-2 min-h-[44px] px-3 rounded-lg text-xs sm:text-sm font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer'
-                }
-              >
-                {copiedSummary ? (
-                  <>
-                    <Check className="w-4 h-4" aria-hidden="true" />
-                    <span>{t.cart.summaryCopied}</span>
-                  </>
-                ) : (
-                  <>
-                    <Copy className="w-4 h-4" aria-hidden="true" />
-                    <span>{t.cart.copySummary}</span>
-                  </>
-                )}
-              </button>
+              {orderEnabled ? (
+                <button
+                  type="button"
+                  disabled={submittingOrder}
+                  onClick={handlePlaceOrder}
+                  style={
+                    loungeTheme
+                      ? undefined
+                      : { backgroundColor: restaurant.primaryColor || '#DC2626' }
+                  }
+                  className={
+                    loungeTheme
+                      ? 'inline-flex items-center justify-center gap-2 min-h-[44px] px-3 rounded-lg bg-[#263D35] hover:bg-[#1D3029] disabled:opacity-60 text-xs sm:text-sm font-semibold text-[#F0E5D0] transition-colors cursor-pointer'
+                      : 'inline-flex items-center justify-center gap-2 min-h-[44px] px-3 rounded-lg disabled:opacity-60 text-xs sm:text-sm font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer'
+                  }
+                >
+                  <Send className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>
+                    {submittingOrder ? t.cart.placingOrderBtn : t.cart.placeOrderBtn}
+                  </span>
+                </button>
+              ) : (
+                <button
+                  type="button"
+                  onClick={handleCopySummary}
+                  style={
+                    loungeTheme
+                      ? undefined
+                      : { backgroundColor: restaurant.primaryColor || '#DC2626' }
+                  }
+                  className={
+                    loungeTheme
+                      ? 'inline-flex items-center justify-center gap-2 min-h-[44px] px-3 rounded-lg bg-[#263D35] hover:bg-[#1D3029] text-xs sm:text-sm font-semibold text-[#F0E5D0] transition-colors cursor-pointer'
+                      : 'inline-flex items-center justify-center gap-2 min-h-[44px] px-3 rounded-lg text-xs sm:text-sm font-semibold text-white hover:opacity-90 transition-opacity cursor-pointer'
+                  }
+                >
+                  {copiedSummary ? (
+                    <>
+                      <Check className="w-4 h-4" aria-hidden="true" />
+                      <span>{t.cart.summaryCopied}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Copy className="w-4 h-4" aria-hidden="true" />
+                      <span>{t.cart.copySummary}</span>
+                    </>
+                  )}
+                </button>
+              )}
             </div>
           </div>
         )}

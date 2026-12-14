@@ -1,4 +1,11 @@
-import { Category, MenuItem, PlatformUser, Restaurant } from '../types/menu';
+import {
+  Category,
+  MenuItem,
+  PlatformUser,
+  Restaurant,
+  RestaurantOrder,
+  RestaurantOrderLine,
+} from '../types/menu';
 import {
   clearRenewableRefreshToken,
   readRenewableRefreshToken,
@@ -1649,4 +1656,221 @@ export async function uploadAssetToSupabaseStorage(
     .getPublicUrl(objectPath);
 
   return data.publicUrl;
+}
+
+interface DbRestaurantOrderLineRow {
+  item_id?: string;
+  itemId?: string;
+  name_fr?: string;
+  name_en?: string;
+  quantity?: number | string;
+  unit_price_fc?: number | string;
+  line_total_fc?: number | string;
+  note?: string;
+}
+
+interface DbRestaurantOrderRow {
+  id: string;
+  restaurant_id: string;
+  table_number: string;
+  items: DbRestaurantOrderLineRow[] | null;
+  total_fc: number | string;
+  is_read: boolean;
+  read_at?: string | null;
+  created_at: string;
+}
+
+function mapRowToRestaurantOrder(row: DbRestaurantOrderRow): RestaurantOrder {
+  const rawLines = Array.isArray(row.items) ? row.items : [];
+  const lines: RestaurantOrderLine[] = rawLines.map((line) => {
+    const qty = Math.max(1, Number(line.quantity) || 1);
+    const unitPrice = Math.max(0, Number(line.unit_price_fc) || 0);
+    const lineTotal = Math.max(0, Number(line.line_total_fc) || unitPrice * qty);
+    return {
+      itemId: String(line.item_id || line.itemId || ''),
+      name: {
+        fr: String(line.name_fr || line.name_en || 'Plat'),
+        en: String(line.name_en || line.name_fr || 'Dish'),
+      },
+      quantity: qty,
+      unitPriceFc: unitPrice,
+      lineTotalFc: lineTotal,
+      ...(line.note ? { note: String(line.note) } : {}),
+    };
+  });
+
+  return {
+    id: row.id,
+    restaurantId: row.restaurant_id,
+    tableNumber: String(row.table_number || '').trim(),
+    items: lines,
+    totalFc: Math.max(0, Number(row.total_fc) || 0),
+    isRead: Boolean(row.is_read),
+    readAt: row.read_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+function isOrderSchemaMissingError(
+  err: { code?: string; message?: string } | null | undefined
+): boolean {
+  if (!err) return false;
+  const msg = String(err.message || '');
+  return (
+    isRpcMissingError(err) ||
+    err.code === '42P01' ||
+    err.code === 'PGRST205' ||
+    msg.includes('restaurant_orders')
+  );
+}
+
+export async function placeTableOrderInSupabase(payload: {
+  restaurantId: string;
+  tableNumber: string;
+  items: Array<{ itemId: string; quantity: number; note?: string }>;
+}): Promise<RestaurantOrder> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Connexion Supabase non configurée.');
+  }
+
+  const cleanTable = payload.tableNumber.trim();
+  if (!cleanTable) {
+    throw new Error('Veuillez saisir votre numéro de table.');
+  }
+  if (!payload.items.length) {
+    throw new Error('Votre commande est vide.');
+  }
+
+  const { data, error } = await supabase.rpc('place_table_order', {
+    p_restaurant_id: payload.restaurantId,
+    p_table_number: cleanTable,
+    p_items: payload.items.map((line) => ({
+      itemId: line.itemId,
+      quantity: Math.max(1, Math.min(99, Math.round(line.quantity))),
+      note: (line.note || '').trim(),
+    })),
+  });
+
+  if (error || !data) {
+    if (isOrderSchemaMissingError(error)) {
+      throw new Error(
+        'Le module commandes (restaurant_orders) n’est pas encore activé dans Supabase SQL Editor.'
+      );
+    }
+    throw toSupabaseError(error, 'Impossible d’enregistrer la commande.');
+  }
+
+  return mapRowToRestaurantOrder(data as DbRestaurantOrderRow);
+}
+
+export async function fetchRestaurantOrdersFromSupabase(
+  restaurantId: string,
+  limit = 100
+): Promise<RestaurantOrder[]> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return [];
+
+  const { data, error } = await supabase.rpc('list_restaurant_orders', {
+    p_restaurant_id: restaurantId,
+    p_session_token: memorySupabaseSessionToken,
+    p_limit: limit,
+  });
+
+  if (error) {
+    if (isOrderSchemaMissingError(error)) {
+      return [];
+    }
+    throw toSupabaseError(error, 'Impossible de charger les commandes.');
+  }
+
+  const rows = Array.isArray(data) ? (data as DbRestaurantOrderRow[]) : [];
+  return rows.map(mapRowToRestaurantOrder);
+}
+
+export async function markRestaurantOrderReadInSupabase(
+  orderId: string,
+  isRead = true
+): Promise<RestaurantOrder> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Supabase not configured');
+  }
+
+  const { data, error } = await supabase.rpc('mark_restaurant_order_read', {
+    p_order_id: orderId,
+    p_is_read: isRead,
+    p_session_token: memorySupabaseSessionToken,
+  });
+
+  if (error || !data) {
+    throw toSupabaseError(error, 'Impossible de mettre à jour la commande.');
+  }
+
+  return mapRowToRestaurantOrder(data as DbRestaurantOrderRow);
+}
+
+export async function markAllRestaurantOrdersReadInSupabase(
+  restaurantId: string
+): Promise<number> {
+  const supabase = getSupabaseClient();
+  if (!supabase) return 0;
+
+  const { data, error } = await supabase.rpc('mark_all_restaurant_orders_read', {
+    p_restaurant_id: restaurantId,
+    p_session_token: memorySupabaseSessionToken,
+  });
+
+  if (error) {
+    throw toSupabaseError(error, 'Impossible de marquer les commandes comme lues.');
+  }
+
+  return typeof data === 'number' ? data : 0;
+}
+
+export function subscribeToRestaurantOrders(
+  restaurantId: string,
+  callbacks: {
+    onInsert: (order: RestaurantOrder) => void;
+    onUpdate: (order: RestaurantOrder) => void;
+  }
+): () => void {
+  const supabase = getSupabaseClient();
+  if (!supabase || !restaurantId) return () => undefined;
+
+  const channel = supabase
+    .channel(`restaurant-orders:${restaurantId}`)
+    .on(
+      'postgres_changes',
+      {
+        event: 'INSERT',
+        schema: 'public',
+        table: 'restaurant_orders',
+        filter: `restaurant_id=eq.${restaurantId}`,
+      },
+      (payload) => {
+        if (payload.new) {
+          callbacks.onInsert(mapRowToRestaurantOrder(payload.new as DbRestaurantOrderRow));
+        }
+      }
+    )
+    .on(
+      'postgres_changes',
+      {
+        event: 'UPDATE',
+        schema: 'public',
+        table: 'restaurant_orders',
+        filter: `restaurant_id=eq.${restaurantId}`,
+      },
+      (payload) => {
+        if (payload.new) {
+          callbacks.onUpdate(mapRowToRestaurantOrder(payload.new as DbRestaurantOrderRow));
+        }
+      }
+    )
+    .subscribe();
+
+  return () => {
+    void supabase.removeChannel(channel);
+  };
 }

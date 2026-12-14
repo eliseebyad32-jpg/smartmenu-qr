@@ -72,4 +72,24 @@ export interface CartItem {
   note?: string;
 }
 
+export interface RestaurantOrderLine {
+  itemId: string;
+  name: LocalizedText;
+  quantity: number;
+  unitPriceFc: number;
+  lineTotalFc: number;
+  note?: string;
+}
+
+export interface RestaurantOrder {
+  id: string;
+  restaurantId: string;
+  tableNumber: string;
+  items: RestaurantOrderLine[];
+  totalFc: number;
+  isRead: boolean;
+  readAt?: string | null;
+  createdAt: string;
+}
+
 export type AppView = 'customer' | 'pro';

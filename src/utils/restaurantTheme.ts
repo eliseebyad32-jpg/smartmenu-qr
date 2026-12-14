@@ -18,6 +18,22 @@ export function isTiptopLoungeTheme(restaurant: Restaurant | null | undefined): 
   );
 }
 
+/**
+ * Enables live table ordering and restaurateur messaging strictly for
+ * RocoMamas Lubumbashi and TIPTOP Restaurant & Lounge without altering other venues.
+ */
+export function isOrderMessagingEnabled(restaurant: Restaurant | null | undefined): boolean {
+  if (!restaurant) return false;
+  const id = (restaurant.id || '').trim().toLowerCase();
+  const slug = (restaurant.slug || '').trim().toLowerCase();
+  return (
+    id.startsWith('rocomamas') ||
+    slug.startsWith('rocomamas') ||
+    id.startsWith('tiptop-') ||
+    slug.startsWith('tiptop-')
+  );
+}
+
 export const TIPTOP_DEFAULT_HERO_IMAGE =
   '/src/assets/images/hero_tiptop_grill_platter_1796325998762.jpg';
 

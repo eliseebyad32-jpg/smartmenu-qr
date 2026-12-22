@@ -778,8 +778,8 @@ export async function signInWithSupabase(
         if (!mapped.isActive) {
           return { user: null, reason: 'inactive' };
         }
-        await supabase.auth.signOut().catch(() => null);
         memorySupabaseSessionToken = res.token;
+        await supabase.auth.signOut().catch(() => null);
         if (res.refresh_token) {
           await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
         }
@@ -836,8 +836,8 @@ export async function signInWithSupabase(
       if (!mapped.isActive) {
         return { user: null, reason: 'inactive' };
       }
-      await supabase.auth.signOut().catch(() => null);
       memorySupabaseSessionToken = res.token;
+      await supabase.auth.signOut().catch(() => null);
       if (res.refresh_token) {
         await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
       }

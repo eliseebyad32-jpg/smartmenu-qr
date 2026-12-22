@@ -28,8 +28,20 @@ import {
 const LS_TRANSLATION_PREFIX = 'smartmenu_qr_translations_v1:';
 const GLOBAL_SCOPE = '__global__';
 const CLOUD_UPSERT_CHUNK_SIZE = 200;
-const BACKFILL_FIELDS_PER_REQUEST = 6;
-const BACKFILL_BATCH_DELAY_MS = 450;
+const BACKFILL_FIELDS_PER_REQUEST = 2;
+const BACKFILL_BATCH_DELAY_MS = 600;
+
+export interface TranslationQuotaStatus {
+  provider: string;
+  quotaDate: string;
+  dailyLimit: number;
+  usedChars: number;
+  remainingChars: number;
+  requestCount: number;
+  exhausted: boolean;
+  exhaustedReason: string | null;
+  updatedAt: string | null;
+}
 
 export interface TranslationEngineStatus {
   configured: boolean;
@@ -38,6 +50,11 @@ export interface TranslationEngineStatus {
   provider: string;
   model: string;
   freeTierCompatible: boolean;
+  anonymousMode?: boolean;
+  aiModelsDisabled?: boolean;
+  dailyLimit?: number;
+  quotaSchemaMissing?: boolean;
+  quota?: TranslationQuotaStatus | null;
   totalLanguages: number;
   maxFieldsPerRequest: number;
   supabaseAuthVerification: boolean;
@@ -297,8 +314,8 @@ export async function saveTranslationsRecords(records: ContentTranslationRecord[
       lang: r.lang,
       translated_text: r.translatedText,
       source_hash: r.sourceHash,
-      provider: r.provider || 'none',
-      model: r.model || 'none',
+      provider: r.provider || 'mymemory',
+      model: r.model || 'mymemory-free-anon',
     }));
 
     const { data, error } = await supabase.rpc('upsert_content_translations', {
@@ -433,12 +450,26 @@ export async function requestServerTranslations(
   fields: ServerTranslationRequestField[]
 ): Promise<{
   records: ContentTranslationRecord[];
+  provider: string;
   model: string;
   callsMade: number;
   failedCount: number;
+  skippedLocked: number;
+  quotaExhausted: boolean;
+  stoppedReason?: string;
+  quota: TranslationQuotaStatus | null;
 }> {
   if (fields.length === 0) {
-    return { records: [], model: 'none', callsMade: 0, failedCount: 0 };
+    return {
+      records: [],
+      provider: 'mymemory',
+      model: 'mymemory-free-anon',
+      callsMade: 0,
+      failedCount: 0,
+      skippedLocked: 0,
+      quotaExhausted: false,
+      quota: null,
+    };
   }
 
   const headers = await buildAuthHeaders();
@@ -451,12 +482,37 @@ export async function requestServerTranslations(
 
   const payload = (await res.json().catch(() => ({}))) as {
     ok?: boolean;
+    code?: string;
     error?: string;
     records?: ContentTranslationRecord[];
+    provider?: string;
     model?: string;
     callsMade?: number;
     failedFields?: unknown[];
+    skippedLocked?: number;
+    quotaExhausted?: boolean;
+    stoppedReason?: string;
+    quota?: TranslationQuotaStatus | null;
   };
+
+  // Invalidate cached engine status so UI reflects the latest server-side quota immediately
+  cachedEngineStatus = null;
+
+  if (res.status === 429 && payload.code === 'QUOTA_LIMIT_REACHED') {
+    return {
+      records: [],
+      provider: payload.provider || 'mymemory',
+      model: payload.model || 'mymemory-free-anon',
+      callsMade: typeof payload.callsMade === 'number' ? payload.callsMade : 0,
+      failedCount: Array.isArray(payload.failedFields) ? payload.failedFields.length : 0,
+      skippedLocked: typeof payload.skippedLocked === 'number' ? payload.skippedLocked : 0,
+      quotaExhausted: true,
+      stoppedReason:
+        payload.error ||
+        'Quota gratuit journalier MyMemory atteint (4 500 car./jour UTC). Reprise demain sans frais.',
+      quota: payload.quota ?? null,
+    };
+  }
 
   if (!res.ok || payload.ok === false) {
     throw new Error(payload.error || `Erreur serveur de traduction (HTTP ${res.status}).`);
@@ -464,9 +520,14 @@ export async function requestServerTranslations(
 
   return {
     records: Array.isArray(payload.records) ? payload.records : [],
-    model: payload.model || 'none',
-    callsMade: typeof payload.callsMade === 'number' ? payload.callsMade : 1,
+    provider: payload.provider || 'mymemory',
+    model: payload.model || 'mymemory-free-anon',
+    callsMade: typeof payload.callsMade === 'number' ? payload.callsMade : 0,
     failedCount: Array.isArray(payload.failedFields) ? payload.failedFields.length : 0,
+    skippedLocked: typeof payload.skippedLocked === 'number' ? payload.skippedLocked : 0,
+    quotaExhausted: Boolean(payload.quotaExhausted),
+    ...(payload.stoppedReason ? { stoppedReason: payload.stoppedReason } : {}),
+    quota: payload.quota ?? null,
   };
 }
 
@@ -531,16 +592,27 @@ export async function autoTranslateEntityOnSave(params: {
     return { translatedRecords: 0, cloudSaved: 0, skipped: true };
   }
 
-  // Skip outbound batch requests quietly when external translation is disabled
+  // Skip outbound batch requests quietly when engine/schema is unavailable or daily quota is exhausted
   const engineStatus = await fetchTranslationEngineStatus();
-  if (!engineStatus || !engineStatus.configured || engineStatus.externalCallsDisabled) {
+  if (
+    !engineStatus ||
+    !engineStatus.configured ||
+    engineStatus.externalCallsDisabled ||
+    engineStatus.quotaSchemaMissing ||
+    engineStatus.quota?.exhausted
+  ) {
     return { translatedRecords: 0, cloudSaved: 0, skipped: true };
   }
 
   try {
     const serverResult = await requestServerTranslations(pending);
     if (serverResult.records.length === 0) {
-      return { translatedRecords: 0, cloudSaved: 0, skipped: false };
+      return {
+        translatedRecords: 0,
+        cloudSaved: 0,
+        skipped: serverResult.quotaExhausted,
+        ...(serverResult.stoppedReason ? { error: serverResult.stoppedReason } : {}),
+      };
     }
 
     const saveRes = await saveTranslationsRecords(serverResult.records);
@@ -552,7 +624,11 @@ export async function autoTranslateEntityOnSave(params: {
       cloudSaved: saveRes.cloudSaved,
       skipped: false,
       schemaMissing: saveRes.schemaMissing,
-      ...(saveRes.error ? { error: saveRes.error } : {}),
+      ...(saveRes.error
+        ? { error: saveRes.error }
+        : serverResult.stoppedReason
+        ? { error: serverResult.stoppedReason }
+        : {}),
     };
   } catch (err) {
     return {
@@ -573,6 +649,9 @@ export interface BackfillProgress {
   callsMade: number;
   failedFields: number;
   schemaMissing: boolean;
+  quotaExhausted?: boolean;
+  stoppedReason?: string;
+  quota?: TranslationQuotaStatus | null;
   lastError?: string;
 }
 
@@ -629,6 +708,9 @@ export async function backfillRestaurantTranslations(params: {
       const serverRes = await requestServerTranslations(chunk);
       progress.callsMade += serverRes.callsMade;
       progress.failedFields += serverRes.failedCount;
+      if (serverRes.quota) {
+        progress.quota = serverRes.quota;
+      }
 
       if (serverRes.records.length > 0) {
         const saveRes = await saveTranslationsRecords(serverRes.records);
@@ -645,13 +727,27 @@ export async function backfillRestaurantTranslations(params: {
         onUpdated?.(restaurant.id, workingMap);
       }
 
+      if (serverRes.quotaExhausted) {
+        progress.quotaExhausted = true;
+        progress.stoppedReason = serverRes.stoppedReason;
+        onProgress?.({ ...progress });
+        break;
+      }
+
+      if (serverRes.stoppedReason) {
+        progress.stoppedReason = serverRes.stoppedReason;
+        progress.lastError = serverRes.stoppedReason;
+        onProgress?.({ ...progress });
+        break;
+      }
+
       progress.completedFields += chunk.length;
       onProgress?.({ ...progress });
     } catch (err) {
       progress.lastError =
         err instanceof Error ? err.message : 'Erreur lors du lot de traduction.';
       onProgress?.({ ...progress });
-      // Stop cleanly on fatal/quota errors so we don't spam the free tier
+      // Stop cleanly on fatal/quota errors so we never spam the free tier
       break;
     }
 

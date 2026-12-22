@@ -134,6 +134,7 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
     let totalNewRecords = 0;
     let lastErr: string | null = null;
     let sawSchemaMissing = false;
+    let hitQuotaLimit: string | null = null;
 
     try {
       for (const rest of targets) {
@@ -144,7 +145,12 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
           categories,
           menuItems,
           shouldStop: () => stopRef.current,
-          onProgress: (p) => setProgress(p),
+          onProgress: (p) => {
+            setProgress(p);
+            if (p.quota) {
+              setStatus((prev) => (prev ? { ...prev, quota: p.quota } : prev));
+            }
+          },
           onUpdated: (restId, mergedMap) => {
             onTranslationsUpdated?.(restId, mergedMap);
             const cov = computeRestaurantTranslationCoverage(rest, categories, menuItems, mergedMap);
@@ -166,6 +172,14 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
 
         totalNewRecords += res.translatedRecords;
         if (res.schemaMissing) sawSchemaMissing = true;
+        if (res.quotaExhausted) {
+          hitQuotaLimit =
+            res.stoppedReason ||
+            (isFr
+              ? 'Quota gratuit journalier MyMemory atteint (4 500 car./jour UTC). Reprise demain sans frais.'
+              : 'Free daily MyMemory quota reached (4,500 chars/day UTC). Resumes tomorrow at $0.');
+          break;
+        }
         if (res.lastError) {
           lastErr = res.lastError;
           break;
@@ -175,7 +189,14 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
       if (sawSchemaMissing) {
         setSchemaMissingWarning(true);
       }
-      if (lastErr) {
+      if (hitQuotaLimit) {
+        showToast(
+          isFr
+            ? `${hitQuotaLimit} (${totalNewRecords} traduction(s) sauvegardée(s)).`
+            : `${hitQuotaLimit} (${totalNewRecords} translation(s) saved).`,
+          'info'
+        );
+      } else if (lastErr) {
         setErrorMsg(lastErr);
         showToast(lastErr, 'error');
       } else if (stopRef.current) {
@@ -207,6 +228,14 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
     progress && progress.totalFields > 0
       ? Math.min(100, Math.round((progress.completedFields / progress.totalFields) * 100))
       : 0;
+  const quota = status?.quota ?? null;
+  const quotaDailyLimit = quota?.dailyLimit ?? status?.dailyLimit ?? 4500;
+  const quotaUsed = quota?.usedChars ?? 0;
+  const quotaPct =
+    quotaDailyLimit > 0 ? Math.min(100, Math.round((quotaUsed / quotaDailyLimit) * 100)) : 0;
+  const isQuotaBlocked = Boolean(
+    !status?.configured || status?.quotaSchemaMissing || quota?.exhausted
+  );
 
   return (
     <div className="rounded-2xl bg-[#141418] border border-zinc-800 overflow-hidden">
@@ -257,14 +286,18 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
           <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-zinc-400">
             <span>
               {status
-                ? status.externalCallsDisabled || status.provider === 'disabled'
+                ? status.quotaSchemaMissing
+                  ? isFr
+                    ? 'MyMemory gratuit (0 $) en attente de la migration SQL Supabase.'
+                    : 'Free MyMemory ($0) waiting for the Supabase SQL migration.'
+                  : status.configured && status.provider === 'mymemory'
+                  ? isFr
+                    ? 'Moteur : MyMemory (gratuit, mode anonyme — 0 $) · IA payantes désactivées'
+                    : 'Engine: MyMemory (free anonymous — $0) · Paid AI disabled'
+                  : status.externalCallsDisabled || status.provider === 'disabled'
                   ? isFr
                     ? 'Traduction externe désactivée (0 $ garanti). Les traductions déjà enregistrées restent affichées ; sinon FR / EN.'
                     : 'External translation disabled ($0 guaranteed). Existing saved translations remain visible; otherwise FR / EN.'
-                  : status.configured
-                  ? isFr
-                    ? `Moteur actif : ${status.model}`
-                    : `Engine ready: ${status.model}`
                   : isFr
                   ? 'Aucun moteur de traduction externe configuré.'
                   : 'No external translation engine configured.'
@@ -287,13 +320,53 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
             </button>
           </div>
 
-          {schemaMissingWarning && (
+          {quota && !status?.quotaSchemaMissing && (
+            <div className="rounded-xl bg-zinc-900/90 border border-zinc-800 p-3 space-y-1.5">
+              <div className="flex items-center justify-between gap-2 text-[11px]">
+                <span className="text-zinc-300">
+                  {isFr
+                    ? `Quota gratuit du jour (${quota.quotaDate} UTC)`
+                    : `Daily free quota (${quota.quotaDate} UTC)`}
+                </span>
+                <span
+                  className={`font-mono tabular-nums ${
+                    quota.exhausted ? 'text-amber-400' : 'text-emerald-400'
+                  }`}
+                >
+                  {quotaUsed.toLocaleString()} / {quotaDailyLimit.toLocaleString()}{' '}
+                  {isFr ? 'car.' : 'chars'}
+                </span>
+              </div>
+              <div className="h-1.5 rounded-full bg-zinc-800 overflow-hidden">
+                <div
+                  className={`h-full transition-all duration-300 ${
+                    quota.exhausted
+                      ? 'bg-amber-500'
+                      : quotaPct >= 80
+                      ? 'bg-orange-500'
+                      : 'bg-emerald-500'
+                  }`}
+                  style={{ width: `${quotaPct}%` }}
+                />
+              </div>
+              {quota.exhausted && (
+                <p className="text-[11px] text-amber-300">
+                  {quota.exhaustedReason ||
+                    (isFr
+                      ? 'Plafond journalier gratuit atteint : reprise demain (00:00 UTC), aucun frais.'
+                      : 'Daily free ceiling reached: resumes tomorrow (00:00 UTC), zero cost.')}
+                </p>
+              )}
+            </div>
+          )}
+
+          {(schemaMissingWarning || status?.quotaSchemaMissing) && (
             <div className="rounded-xl bg-amber-950/40 border border-amber-600/40 p-3 flex items-start gap-2.5 text-xs text-amber-200">
               <AlertCircle className="w-4 h-4 shrink-0 mt-0.5 text-amber-400" aria-hidden="true" />
               <p>
                 {isFr
-                  ? 'La table Supabase content_translations n’est pas encore installée. Exécutez la migration supabase/migrations/20261222_content_translations.sql dans SQL Editor pour partager les traductions avec tous vos clients.'
-                  : 'The Supabase content_translations table is not installed yet. Run supabase/migrations/20261222_content_translations.sql in SQL Editor to share translations across all customers.'}
+                  ? 'Migration Supabase en attente : exécutez supabase/migrations/20261222_content_translations.sql dans Supabase SQL Editor pour activer le stockage partagé et le compteur atomique de quota gratuit.'
+                  : 'Supabase migration pending: run supabase/migrations/20261222_content_translations.sql in Supabase SQL Editor to enable shared storage and the atomic free quota counter.'}
               </p>
             </div>
           )}
@@ -383,7 +456,7 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
                   {targetRest && (
                     <button
                       type="button"
-                      disabled={running || !status?.configured || summary.missingFieldCount === 0}
+                      disabled={running || isQuotaBlocked || summary.missingFieldCount === 0}
                       onClick={() => void runBackfillFor([targetRest])}
                       className="min-h-[38px] px-3.5 rounded-lg bg-red-600 hover:bg-red-500 disabled:bg-zinc-800 disabled:text-zinc-500 text-xs font-semibold text-white shrink-0 cursor-pointer transition"
                     >
@@ -425,7 +498,7 @@ export const TranslationBackfillPanel: React.FC<TranslationBackfillPanelProps> =
                 restaurants.length > 1 && (
                   <button
                     type="button"
-                    disabled={!status?.configured || totalMissingFields === 0}
+                    disabled={isQuotaBlocked || totalMissingFields === 0}
                     onClick={() => void runBackfillFor(restaurants)}
                     className="min-h-[38px] px-4 rounded-lg bg-gradient-to-r from-red-600 to-orange-600 hover:from-red-500 hover:to-orange-500 disabled:opacity-40 text-xs font-semibold text-white cursor-pointer transition"
                   >

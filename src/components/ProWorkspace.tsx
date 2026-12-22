@@ -169,6 +169,9 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
   const [supabaseUser, setSupabaseUser] = useState<PlatformUser | null>(null);
   const [localAccountUser, setLocalAccountUser] = useState<PlatformUser | null>(null);
+  const authEpochRef = useRef(0);
+  const supabaseUserRef = useRef<PlatformUser | null>(null);
+  supabaseUserRef.current = supabaseUser;
   const [checkingSession, setCheckingSession] = useState<boolean>(
     supabaseReady || localServerActive
   );
@@ -265,10 +268,12 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       };
     }
 
+    const mountEpoch = authEpochRef.current;
     fetchCurrentSupabaseUser()
       .then((user) => {
-        if (!mounted) return;
+        if (!mounted || authEpochRef.current !== mountEpoch) return;
         setSupabaseUser(user);
+        supabaseUserRef.current = user;
         if (
           (user?.role === 'restaurateur' || user?.role === 'serveur') &&
           user.assignedRestaurantId
@@ -291,18 +296,34 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
             setRecoveryMode(true);
             return;
           }
+          // Ignore INITIAL_SESSION with null session: username-only accounts (serveur / app_sessions)
+          // restore via fetchCurrentSupabaseUser above and do not carry a Supabase Auth JWT.
+          if (event === 'INITIAL_SESSION' && !session) {
+            return;
+          }
+          const eventEpoch = authEpochRef.current;
           if (event === 'SIGNED_OUT' || !session) {
-            if (!getSupabaseAppSessionToken()) {
-              setSupabaseUser(null);
+            if (event === 'SIGNED_OUT' && !getSupabaseAppSessionToken()) {
+              if (authEpochRef.current === eventEpoch) {
+                setSupabaseUser(null);
+                supabaseUserRef.current = null;
+              }
             }
             return;
           }
+          if (
+            getSupabaseAppSessionToken() &&
+            supabaseUserRef.current &&
+            supabaseUserRef.current.id === session.user.id
+          ) {
+            return;
+          }
           fetchCurrentSupabaseUser().then((user) => {
-            if (!mounted) return;
-            setSupabaseUser((prev) => {
-              if (user) return user;
-              return prev && prev.id === session.user.id ? prev : null;
-            });
+            if (!mounted || authEpochRef.current !== eventEpoch) return;
+            if (user) {
+              setSupabaseUser(user);
+              supabaseUserRef.current = user;
+            }
           });
         })
       : { data: { subscription: null } };
@@ -351,7 +372,9 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   }, [localServerActive, currentUser?.id, localAuthRequired]);
 
   const handleAuthenticated = async (user: PlatformUser) => {
+    authEpochRef.current += 1;
     if (supabaseReady) {
+      supabaseUserRef.current = user;
       setSupabaseUser(user);
     } else {
       setLocalAccountUser(user);
@@ -372,12 +395,14 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   };
 
   const handleLogout = async () => {
+    authEpochRef.current += 1;
     await logoutLocalServer();
     setLocalAuthStatus((prev) =>
       prev ? { ...prev, authenticated: false, role: null, expiresAt: null } : null
     );
     if (supabaseReady) {
       await signOutSupabase();
+      supabaseUserRef.current = null;
       setSupabaseUser(null);
     } else {
       setLocalAccountUser(null);

@@ -13,6 +13,7 @@ import {
   clearRenewableRefreshToken,
   readRenewableRefreshToken,
   saveRenewableRefreshToken,
+  withCrossTabSessionLock,
 } from './secureSessionStore';
 import {
   createEphemeralSupabaseClient,
@@ -22,16 +23,46 @@ import {
 
 export const RESTAURANT_ASSETS_BUCKET = 'restaurant-assets';
 
+const REFRESH_LOCK_NAME = 'smartmenu_qr_refresh_rpc_v1';
+
 // Custom PostgreSQL access token kept strictly in JS memory (never localStorage/sessionStorage)
 let memorySupabaseSessionToken: string | null = null;
+let lastValidatedSupabaseUser: PlatformUser | null = null;
+let sessionEpoch = 0;
 let inFlightSupabaseRestore: Promise<PlatformUser | null> | null = null;
+
+function bumpSessionEpoch(): number {
+  sessionEpoch += 1;
+  inFlightSupabaseRestore = null;
+  return sessionEpoch;
+}
+
+function isTransientAuthNetworkError(err: { message?: string; status?: number; name?: string } | null | undefined): boolean {
+  if (!err) return false;
+  if (err.name === 'AbortError') return true;
+  if (err.status && (err.status === 0 || err.status >= 502)) return true;
+  const msg = String(err.message || '').toLowerCase();
+  return (
+    msg.includes('failed to fetch') ||
+    msg.includes('networkerror') ||
+    msg.includes('network request failed') ||
+    msg.includes('abort') ||
+    msg.includes('timed out') ||
+    msg.includes('timeout') ||
+    msg.includes('502') ||
+    msg.includes('503') ||
+    msg.includes('504')
+  );
+}
 
 export function getSupabaseAppSessionToken(): string | null {
   return memorySupabaseSessionToken;
 }
 
 export function clearSupabaseAppSessionToken(): void {
+  bumpSessionEpoch();
   memorySupabaseSessionToken = null;
+  lastValidatedSupabaseUser = null;
 }
 
 export async function hasSupabaseAuthSession(): Promise<boolean> {
@@ -502,11 +533,16 @@ export async function setupSupabaseInitialSuperAdmin(payload: {
     return { ok: false, error: 'Impossible de créer le compte Super Admin.' };
   }
 
+  const mapped = mapProfileToPlatformUser(body.user);
+  bumpSessionEpoch();
   memorySupabaseSessionToken = body.token;
+  lastValidatedSupabaseUser = mapped;
   if (body.refresh_token) {
-    await saveRenewableRefreshToken('supabase', body.refresh_token, body.refresh_expires_at);
+    await withCrossTabSessionLock(REFRESH_LOCK_NAME, () =>
+      saveRenewableRefreshToken('supabase', body.refresh_token!, body.refresh_expires_at)
+    );
   }
-  return { ok: true, user: mapProfileToPlatformUser(body.user) };
+  return { ok: true, user: mapped };
 }
 
 async function resolveProfileForAuthUser(authUser: {
@@ -590,89 +626,135 @@ export async function restoreSupabaseSession(): Promise<PlatformUser | null> {
     return inFlightSupabaseRestore;
   }
 
-  inFlightSupabaseRestore = (async () => {
+  const startEpoch = sessionEpoch;
+  const currentPromise = (async () => {
     const supabase = getSupabaseClient();
     if (!supabase) return null;
 
     if (memorySupabaseSessionToken) {
+      const tokenSnapshot = memorySupabaseSessionToken;
       const { data, error } = await supabase.rpc('get_session_user', {
-        p_session_token: memorySupabaseSessionToken,
+        p_session_token: tokenSnapshot,
       });
-      if (!error && data) {
-        return mapProfileToPlatformUser(data as DbProfileRow);
+      if (sessionEpoch !== startEpoch) {
+        return lastValidatedSupabaseUser;
       }
-      if (!error && !data) {
+      if (!error && data) {
+        const mapped = mapProfileToPlatformUser(data as DbProfileRow);
+        lastValidatedSupabaseUser = mapped;
+        return mapped;
+      }
+      if (error) {
+        // Transient network/timeout error: DO NOT fall through and rotate the single-use refresh token.
+        return lastValidatedSupabaseUser;
+      }
+      if (!error && !data && memorySupabaseSessionToken === tokenSnapshot) {
         memorySupabaseSessionToken = null;
+        lastValidatedSupabaseUser = null;
       }
     }
 
     const { data: sessionData, error: sessionErr } = await supabase.auth.getSession();
+    if (sessionEpoch !== startEpoch) {
+      return lastValidatedSupabaseUser;
+    }
     if (!sessionErr && sessionData.session?.user) {
       const resolved = await resolveProfileForAuthUser(sessionData.session.user);
+      if (sessionEpoch !== startEpoch) {
+        return lastValidatedSupabaseUser;
+      }
       if (resolved.user) {
+        lastValidatedSupabaseUser = resolved.user;
         return resolved.user;
+      }
+      if (resolved.reason === 'profile_error') {
+        // Transient profile fetch error: keep current state without burning the refresh token.
+        return lastValidatedSupabaseUser;
       }
     }
 
-    const storedRefresh = await readRenewableRefreshToken('supabase');
-    if (!storedRefresh) {
-      return null;
-    }
+    // Serialize refresh-token reads, RPC rotation, and writes across tabs so two tabs
+    // never replay the same single-use refresh token and trigger family revocation.
+    return withCrossTabSessionLock(REFRESH_LOCK_NAME, async () => {
+      if (sessionEpoch !== startEpoch) {
+        return lastValidatedSupabaseUser;
+      }
+      if (memorySupabaseSessionToken && lastValidatedSupabaseUser) {
+        return lastValidatedSupabaseUser;
+      }
 
-    try {
-      const { data: refreshData, error: refreshError } = await supabase.rpc('refresh_app_session', {
-        p_refresh_token: storedRefresh,
-      });
+      const storedRefresh = await readRenewableRefreshToken('supabase');
+      if (!storedRefresh || sessionEpoch !== startEpoch) {
+        return sessionEpoch !== startEpoch ? lastValidatedSupabaseUser : null;
+      }
 
-      if (refreshError) {
-        // Keep refresh token on transient offline/network errors; clear only if RPC explicitly rejects
-        if (isRpcMissingError(refreshError)) {
+      try {
+        const { data: refreshData, error: refreshError } = await supabase.rpc('refresh_app_session', {
+          p_refresh_token: storedRefresh,
+        });
+
+        if (refreshError) {
+          // Keep refresh token on transient offline/network errors; clear only if RPC explicitly missing.
+          if (isRpcMissingError(refreshError) && sessionEpoch === startEpoch) {
+            await clearRenewableRefreshToken('supabase');
+          }
+          return lastValidatedSupabaseUser;
+        }
+
+        const res = refreshData as {
+          ok?: boolean;
+          token?: string;
+          refresh_token?: string;
+          refresh_expires_at?: string;
+          user?: DbProfileRow;
+          reason?: string;
+        } | null;
+
+        if (res?.ok && res.token && res.user) {
+          const mapped = mapProfileToPlatformUser(res.user);
+          if (sessionEpoch !== startEpoch) {
+            // A fresh login or logout happened while this RPC was in flight; never overwrite it.
+            return lastValidatedSupabaseUser;
+          }
+          if (!mapped.isActive) {
+            memorySupabaseSessionToken = null;
+            lastValidatedSupabaseUser = null;
+            await clearRenewableRefreshToken('supabase');
+            return null;
+          }
+          // Persist rotated refresh token BEFORE releasing the cross-tab lock.
+          if (res.refresh_token) {
+            await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
+          }
+          memorySupabaseSessionToken = res.token;
+          lastValidatedSupabaseUser = mapped;
+          return mapped;
+        }
+
+        if (
+          sessionEpoch === startEpoch &&
+          (res?.reason === 'invalid_refresh_token' ||
+            res?.reason === 'revoked' ||
+            res?.reason === 'expired' ||
+            res?.reason === 'inactive')
+        ) {
+          lastValidatedSupabaseUser = null;
           await clearRenewableRefreshToken('supabase');
         }
         return null;
+      } catch {
+        // Preserve stored refresh token if device is temporarily offline
+        return lastValidatedSupabaseUser;
       }
-
-      const res = refreshData as {
-        ok?: boolean;
-        token?: string;
-        refresh_token?: string;
-        refresh_expires_at?: string;
-        user?: DbProfileRow;
-        reason?: string;
-      } | null;
-
-      if (res?.ok && res.token && res.user) {
-        memorySupabaseSessionToken = res.token;
-        if (res.refresh_token) {
-          await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
-        }
-        const mapped = mapProfileToPlatformUser(res.user);
-        if (!mapped.isActive) {
-          memorySupabaseSessionToken = null;
-          await clearRenewableRefreshToken('supabase');
-          return null;
-        }
-        return mapped;
-      }
-
-      if (
-        res?.reason === 'invalid_refresh_token' ||
-        res?.reason === 'revoked' ||
-        res?.reason === 'expired' ||
-        res?.reason === 'inactive'
-      ) {
-        await clearRenewableRefreshToken('supabase');
-      }
-      return null;
-    } catch {
-      // Preserve stored refresh token if device is temporarily offline
-      return null;
-    }
+    });
   })().finally(() => {
-    inFlightSupabaseRestore = null;
+    if (inFlightSupabaseRestore === currentPromise) {
+      inFlightSupabaseRestore = null;
+    }
   });
 
-  return inFlightSupabaseRestore;
+  inFlightSupabaseRestore = currentPromise;
+  return currentPromise;
 }
 
 export async function fetchCurrentSupabaseUser(): Promise<PlatformUser | null> {
@@ -695,18 +777,32 @@ export async function signInWithSupabase(
 
   // 1. Primary authentication via Supabase Auth (email + password)
   if (trimmed.includes('@')) {
-    const { data, error } = await supabase.auth.signInWithPassword({
+    let { data, error } = await supabase.auth.signInWithPassword({
       email: trimmed.toLowerCase(),
       password,
     });
+    if (error && isTransientAuthNetworkError(error)) {
+      await new Promise((resolve) => globalThis.setTimeout(resolve, 250));
+      const retryRes = await supabase.auth.signInWithPassword({
+        email: trimmed.toLowerCase(),
+        password,
+      });
+      data = retryRes.data;
+      error = retryRes.error;
+    }
 
     if (!error && data.user) {
+      bumpSessionEpoch();
       memorySupabaseSessionToken = null;
       const resolved = await resolveProfileForAuthUser(data.user);
       if (!resolved.user) {
-        await supabase.auth.signOut();
+        await supabase.auth.signOut().catch(() => null);
         return resolved;
       }
+      lastValidatedSupabaseUser = resolved.user;
+      await withCrossTabSessionLock(REFRESH_LOCK_NAME, () =>
+        clearRenewableRefreshToken('supabase')
+      );
 
       if (password.length >= 6) {
         void supabase.rpc('sync_own_app_credential', { p_new_password: password }).then(
@@ -778,10 +874,14 @@ export async function signInWithSupabase(
         if (!mapped.isActive) {
           return { user: null, reason: 'inactive' };
         }
+        bumpSessionEpoch();
         memorySupabaseSessionToken = res.token;
+        lastValidatedSupabaseUser = mapped;
         await supabase.auth.signOut().catch(() => null);
         if (res.refresh_token) {
-          await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
+          await withCrossTabSessionLock(REFRESH_LOCK_NAME, () =>
+            saveRenewableRefreshToken('supabase', res.refresh_token!, res.refresh_expires_at)
+          );
         }
         return { user: mapped };
       }
@@ -806,11 +906,20 @@ export async function signInWithSupabase(
     };
   }
 
-  // 2. Simple username login (e.g. Super Admin username without '@')
-  const { data: rpcData, error: rpcError } = await supabase.rpc('login_with_identifier', {
+  // 2. Simple username login (e.g. Super Admin, Restaurateur username, or Serveur username without '@')
+  let { data: rpcData, error: rpcError } = await supabase.rpc('login_with_identifier', {
     p_identifier: trimmed,
     p_password: password,
   });
+  if (rpcError && isTransientAuthNetworkError(rpcError)) {
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 250));
+    const retryRes = await supabase.rpc('login_with_identifier', {
+      p_identifier: trimmed,
+      p_password: password,
+    });
+    rpcData = retryRes.data;
+    rpcError = retryRes.error;
+  }
 
   if (rpcError) {
     return {
@@ -836,10 +945,14 @@ export async function signInWithSupabase(
       if (!mapped.isActive) {
         return { user: null, reason: 'inactive' };
       }
+      const loginEpoch = bumpSessionEpoch();
       memorySupabaseSessionToken = res.token;
+      lastValidatedSupabaseUser = mapped;
       await supabase.auth.signOut().catch(() => null);
       if (res.refresh_token) {
-        await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
+        await withCrossTabSessionLock(REFRESH_LOCK_NAME, () =>
+          saveRenewableRefreshToken('supabase', res.refresh_token!, res.refresh_expires_at)
+        );
       }
       if (mapped.email && mapped.email.includes('@')) {
         try {
@@ -847,11 +960,13 @@ export async function signInWithSupabase(
             email: mapped.email.trim().toLowerCase(),
             password,
           });
-          if (jwtErr || jwtData.user?.id !== mapped.id) {
+          if (sessionEpoch === loginEpoch && (jwtErr || jwtData.user?.id !== mapped.id)) {
             await supabase.auth.signOut().catch(() => null);
           }
         } catch {
-          await supabase.auth.signOut().catch(() => null);
+          if (sessionEpoch === loginEpoch) {
+            await supabase.auth.signOut().catch(() => null);
+          }
         }
       }
       return { user: mapped };
@@ -876,9 +991,14 @@ export async function signInWithSupabase(
 export async function signOutSupabase(): Promise<void> {
   const supabase = getSupabaseClient();
   const token = memorySupabaseSessionToken;
-  const refreshToken = await readRenewableRefreshToken('supabase');
+  bumpSessionEpoch();
   memorySupabaseSessionToken = null;
-  await clearRenewableRefreshToken('supabase');
+  lastValidatedSupabaseUser = null;
+  const refreshToken = await withCrossTabSessionLock(REFRESH_LOCK_NAME, async () => {
+    const existing = await readRenewableRefreshToken('supabase');
+    await clearRenewableRefreshToken('supabase');
+    return existing;
+  });
 
   if (!supabase) return;
   if (token || refreshToken) {
@@ -894,7 +1014,7 @@ export async function signOutSupabase(): Promise<void> {
       // Ignore logout RPC failure
     }
   }
-  await supabase.auth.signOut();
+  await supabase.auth.signOut().catch(() => null);
 }
 
 export async function requestSupabasePasswordReset(
@@ -963,6 +1083,8 @@ export async function completeSupabasePasswordRecovery(newPassword: string): Pro
     // Auth password already succeeded; ignore optional app_credentials sync warning on legacy DB
   }
 
+  bumpSessionEpoch();
+  lastValidatedSupabaseUser = resolved.user;
   return { ok: true, user: resolved.user };
 }
 

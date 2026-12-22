@@ -6,8 +6,9 @@ import {
   markAllRestaurantOrdersReadInSupabase,
   markRestaurantOrderReadInSupabase,
   subscribeToRestaurantOrders,
+  updateRestaurantOrderStatusInSupabase,
 } from '../services/supabaseData';
-import { RestaurantOrder } from '../types/menu';
+import { OrderStatus, RestaurantOrder } from '../types/menu';
 import {
   BrowserNotifStatus,
   getBrowserNotificationPermission,
@@ -27,8 +28,14 @@ interface UseRestaurantOrdersOptions {
 
 const POLL_INTERVAL_MS = 8_000;
 
-function sortOrdersNewestFirst(list: RestaurantOrder[]): RestaurantOrder[] {
-  return [...list].sort(
+function deduplicateAndSortOrders(list: RestaurantOrder[]): RestaurantOrder[] {
+  const map = new Map<string, RestaurantOrder>();
+  for (const order of list) {
+    if (order && order.id) {
+      map.set(order.id, order);
+    }
+  }
+  return Array.from(map.values()).sort(
     (a, b) => new Date(b.createdAt).getTime() - new Date(a.createdAt).getTime()
   );
 }
@@ -82,7 +89,7 @@ export function useRestaurantOrders({
         restaurantName,
         incoming,
         formatFC(incoming.totalFc),
-        language
+        language === 'fr' ? 'fr' : 'en'
       );
       setNotifStatus(getBrowserNotificationPermission());
     },
@@ -93,8 +100,9 @@ export function useRestaurantOrders({
     (fetched: RestaurantOrder[], notifyNew: boolean) => {
       if (activeRestaurantRef.current !== restaurantId) return;
 
+      const uniqueFetched = deduplicateAndSortOrders(fetched);
       const newlyArrived: RestaurantOrder[] = [];
-      for (const order of fetched) {
+      for (const order of uniqueFetched) {
         if (!knownOrderIdsRef.current.has(order.id)) {
           knownOrderIdsRef.current.add(order.id);
           if (notifyNew && initializedRef.current && !order.isRead) {
@@ -104,10 +112,10 @@ export function useRestaurantOrders({
       }
 
       initializedRef.current = true;
-      setOrders(sortOrdersNewestFirst(fetched));
+      setOrders(uniqueFetched);
 
       if (newlyArrived.length > 0) {
-        const newest = sortOrdersNewestFirst(newlyArrived)[0];
+        const newest = deduplicateAndSortOrders(newlyArrived)[0];
         void notifyForIncomingOrder(newest);
       }
     },
@@ -147,10 +155,7 @@ export function useRestaurantOrders({
         const isFirstSeen = !knownOrderIdsRef.current.has(order.id);
         knownOrderIdsRef.current.add(order.id);
 
-        setOrders((prev) => {
-          const withoutDup = prev.filter((item) => item.id !== order.id);
-          return sortOrdersNewestFirst([order, ...withoutDup]);
-        });
+        setOrders((prev) => deduplicateAndSortOrders([order, ...prev]));
 
         if (isFirstSeen && !order.isRead) {
           void notifyForIncomingOrder(order);
@@ -160,7 +165,7 @@ export function useRestaurantOrders({
         if (activeRestaurantRef.current !== restaurantId) return;
         knownOrderIdsRef.current.add(order.id);
         setOrders((prev) =>
-          sortOrdersNewestFirst(prev.map((item) => (item.id === order.id ? order : item)))
+          deduplicateAndSortOrders(prev.map((item) => (item.id === order.id ? order : item)))
         );
       },
     });
@@ -244,7 +249,49 @@ export function useRestaurantOrders({
       try {
         const updated = await markRestaurantOrderReadInSupabase(orderId, nextRead);
         setOrders((prev) =>
-          sortOrdersNewestFirst(prev.map((order) => (order.id === orderId ? updated : order)))
+          deduplicateAndSortOrders(prev.map((order) => (order.id === orderId ? updated : order)))
+        );
+      } catch (err) {
+        setOrders(previous);
+        showToast(err instanceof Error ? err.message : t.toast.supabaseError, 'error');
+      } finally {
+        setUpdatingOrderIds((prev) => {
+          const copy = { ...prev };
+          delete copy[orderId];
+          return copy;
+        });
+      }
+    },
+    [latestIncomingOrder?.id, orders, showToast, t.toast.supabaseError]
+  );
+
+  const updateOrderStatus = useCallback(
+    async (orderId: string, nextStatus: OrderStatus) => {
+      const previous = orders;
+      const nowIso = new Date().toISOString();
+      setUpdatingOrderIds((prev) => ({ ...prev, [orderId]: true }));
+      setOrders((prev) =>
+        prev.map((order) =>
+          order.id === orderId
+            ? {
+                ...order,
+                status: nextStatus,
+                statusUpdatedAt: nowIso,
+                isRead: nextStatus !== 'new' ? true : order.isRead,
+                readAt: nextStatus !== 'new' ? order.readAt || nowIso : order.readAt,
+              }
+            : order
+        )
+      );
+
+      if (nextStatus !== 'new' && latestIncomingOrder?.id === orderId) {
+        setLatestIncomingOrder(null);
+      }
+
+      try {
+        const updated = await updateRestaurantOrderStatusInSupabase(orderId, nextStatus);
+        setOrders((prev) =>
+          deduplicateAndSortOrders(prev.map((order) => (order.id === orderId ? updated : order)))
         );
       } catch (err) {
         setOrders(previous);
@@ -299,6 +346,7 @@ export function useRestaurantOrders({
     enableAlerts,
     unlockAudioOnly,
     toggleOrderRead,
+    updateOrderStatus,
     markAllOrdersRead,
     dismissBanner,
   };

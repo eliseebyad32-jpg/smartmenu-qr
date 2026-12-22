@@ -3,7 +3,7 @@ import {
   INITIAL_MENU_ITEMS,
   INITIAL_RESTAURANTS,
 } from '../data/seedData';
-import { Category, MenuItem, PlatformUser, Restaurant } from '../types/menu';
+import { Category, MenuItem, PlatformUser, Restaurant, UserRole } from '../types/menu';
 
 const DB_NAME = 'smartmenu_qr_offline_db';
 const DB_VERSION = 4;
@@ -21,7 +21,7 @@ export type SyncOperation = 'upsert' | 'delete' | 'toggle_availability' | 'toggl
 
 export interface MutationAuthor {
   userId: string;
-  role: 'super_admin' | 'restaurateur';
+  role: UserRole;
   restaurantId: string | null;
 }
 
@@ -54,7 +54,7 @@ export interface PendingSyncMutation {
   createdAt: string;
   baseUpdatedAt: string;
   authorUserId?: string;
-  authorRole?: 'super_admin' | 'restaurateur';
+  authorRole?: UserRole;
   authorRestaurantId?: string | null;
   retryCount?: number;
   lastAttemptAt?: string;

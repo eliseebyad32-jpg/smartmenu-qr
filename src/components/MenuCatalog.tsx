@@ -26,7 +26,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
   isInitialLoading = false,
   onSelectDish,
 }) => {
-  const { t, pick, formatFC } = useLanguage();
+  const { t, pickField, formatFC } = useLanguage();
   const { addToCart } = useCart();
   const { showToast } = useToast();
   const [selectedCategory, setSelectedCategory] = useState<'all' | CategoryId>('all');
@@ -58,16 +58,22 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
       if (selectedCategory !== 'all' && item.categoryId !== selectedCategory) return false;
       if (availableOnly && !item.isAvailable) return false;
       if (!query) return true;
+      const translatedName = pickField('menu_item', item.id, 'name', item.name, item.restaurantId);
+      const translatedDesc = pickField('menu_item', item.id, 'description', item.description, item.restaurantId);
+      const translatedIng = pickField('menu_item', item.id, 'ingredients', item.ingredients, item.restaurantId);
       return (
         item.name.fr.toLowerCase().includes(query) ||
         item.name.en.toLowerCase().includes(query) ||
         item.description.fr.toLowerCase().includes(query) ||
         item.description.en.toLowerCase().includes(query) ||
         item.ingredients.fr.toLowerCase().includes(query) ||
-        item.ingredients.en.toLowerCase().includes(query)
+        item.ingredients.en.toLowerCase().includes(query) ||
+        translatedName.toLowerCase().includes(query) ||
+        translatedDesc.toLowerCase().includes(query) ||
+        translatedIng.toLowerCase().includes(query)
       );
     });
-  }, [items, selectedCategory, availableOnly, searchQuery]);
+  }, [items, selectedCategory, availableOnly, searchQuery, pickField]);
 
   useEffect(() => {
     setVisibleCount(INITIAL_VISIBLE_DISHES);
@@ -105,14 +111,16 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
 
   const getCategoryName = (id: CategoryId) => {
     const found = sortedCategories.find((c) => c.id === id);
-    return found ? pick(found.name) : id;
+    return found ? pickField('category', found.id, 'name', found.name, found.restaurantId ?? null) : id;
   };
 
   const handleQuickAdd = (e: React.MouseEvent, dish: MenuItem) => {
     e.stopPropagation();
     if (!dish.isAvailable) return;
     addToCart(restaurant.id, dish, 1);
-    showToast(`${t.toast.addedToCart} ${pick(dish.name)}`);
+    showToast(
+      `${t.toast.addedToCart} ${pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}`
+    );
   };
 
   return (
@@ -166,7 +174,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
         <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 mb-5">
           <div className="relative flex-1">
             <Search
-              className={`w-4 h-4 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${
+              className={`w-4 h-4 absolute start-3.5 top-1/2 -translate-y-1/2 pointer-events-none ${
                 loungeTheme ? 'text-[#543D2E]' : 'text-zinc-400'
               }`}
               aria-hidden="true"
@@ -188,7 +196,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                 type="button"
                 onClick={() => setSearchQuery('')}
                 aria-label={t.menu.resetFilters}
-                className={`absolute right-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg cursor-pointer ${
+                className={`absolute end-1.5 top-1/2 -translate-y-1/2 min-h-[36px] min-w-[36px] flex items-center justify-center rounded-lg cursor-pointer ${
                   loungeTheme
                     ? 'text-[#543D2E] hover:text-[#263D35]'
                     : 'text-zinc-400 hover:text-white'
@@ -221,7 +229,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
         {/* Category Filter Tabs */}
         <div
           role="tablist"
-          aria-label={t.pro.category}
+          aria-label={t.menu.categoriesAria}
           className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2 mb-6"
         >
           <button
@@ -268,7 +276,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                     : 'bg-[#141418] border border-zinc-800 text-zinc-300 hover:text-white hover:border-zinc-700'
                 }`}
               >
-                {pick(cat.name)} ({count})
+                {pickField('category', cat.id, 'name', cat.name, cat.restaurantId ?? null)} ({count})
               </button>
             );
           })}
@@ -285,11 +293,29 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                 loungeTheme ? 'text-[#263D35]' : 'text-white'
               }`}
             >
-              {pick(activeCategoryObj.name)}
+              {pickField(
+                'category',
+                activeCategoryObj.id,
+                'name',
+                activeCategoryObj.name,
+                activeCategoryObj.restaurantId ?? null
+              )}
             </h3>
-            {pick(activeCategoryObj.description) && (
+            {pickField(
+              'category',
+              activeCategoryObj.id,
+              'description',
+              activeCategoryObj.description,
+              activeCategoryObj.restaurantId ?? null
+            ) && (
               <p className={`text-sm mt-0.5 ${loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'}`}>
-                {pick(activeCategoryObj.description)}
+                {pickField(
+                  'category',
+                  activeCategoryObj.id,
+                  'description',
+                  activeCategoryObj.description,
+                  activeCategoryObj.restaurantId ?? null
+                )}
               </p>
             )}
           </div>
@@ -370,12 +396,12 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                 }}
                 className={
                   loungeTheme
-                    ? `group text-left flex items-stretch gap-3.5 sm:gap-4 rounded-2xl bg-[#F0E5D0] border p-3 sm:p-3.5 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#263D35] shadow-sm ${
+                    ? `group text-start flex items-stretch gap-3.5 sm:gap-4 rounded-2xl bg-[#F0E5D0] border p-3 sm:p-3.5 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#263D35] shadow-sm ${
                         dish.isAvailable
                           ? 'border-[#71877D]/45 hover:border-[#263D35]'
                           : 'border-[#71877D]/30 opacity-80 hover:opacity-95'
                       }`
-                    : `group text-left flex items-stretch gap-3.5 sm:gap-4 rounded-2xl bg-[#141418] border p-3 sm:p-3.5 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-orange-500 ${
+                    : `group text-start flex items-stretch gap-3.5 sm:gap-4 rounded-2xl bg-[#141418] border p-3 sm:p-3.5 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-orange-500 ${
                         dish.isAvailable
                           ? 'border-zinc-800/90 hover:border-orange-500/50'
                           : 'border-zinc-800/60 opacity-75 hover:opacity-95'
@@ -390,7 +416,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                 >
                   <CulinaryImage
                     src={dish.image}
-                    alt={pick(dish.name)}
+                    alt={pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}
                     variant="thumb"
                     width={112}
                     height={112}
@@ -412,7 +438,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                             : 'text-white group-hover:text-orange-400'
                         }`}
                       >
-                        {pick(dish.name)}
+                        {pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}
                       </h3>
 
                       <span
@@ -450,7 +476,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                         loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'
                       }`}
                     >
-                      {pick(dish.description)}
+                      {pickField('menu_item', dish.id, 'description', dish.description, dish.restaurantId)}
                     </p>
 
                     <div
@@ -490,6 +516,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                     }`}
                   >
                     <span
+                      dir="ltr"
                       style={loungeTheme ? undefined : { color: secondary }}
                       className={`font-mono text-sm sm:text-base font-bold tabular-nums ${
                         loungeTheme ? 'text-[#263D35]' : ''
@@ -502,7 +529,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
                       <button
                         type="button"
                         onClick={(e) => handleQuickAdd(e, dish)}
-                        aria-label={`${t.menu.addToCart} ${pick(dish.name)}`}
+                        aria-label={`${t.menu.addToCart} ${pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}`}
                         style={loungeTheme ? undefined : { backgroundColor: primary }}
                         className={
                           loungeTheme

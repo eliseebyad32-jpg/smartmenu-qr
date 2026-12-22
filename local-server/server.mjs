@@ -1240,7 +1240,8 @@ export function createLocalServerApp(customOptions = {}) {
   });
 
   app.post('/api/admin/users', requireSuperAdminAuth, (req, res) => {
-    const { username, name, email, password, restaurantId } = req.body || {};
+    const { username, name, email, password, restaurantId, role } = req.body || {};
+    const targetRole = role === 'serveur' ? 'serveur' : 'restaurateur';
     const normalizedUsername = String(username || '').trim().toLowerCase();
     const normalizedEmail = String(email || '').trim().toLowerCase();
     const fullName = String(name || '').trim() || normalizedUsername;
@@ -1279,7 +1280,7 @@ export function createLocalServerApp(customOptions = {}) {
       username: normalizedUsername,
       email: normalizedEmail,
       name: fullName,
-      role: 'restaurateur',
+      role: targetRole,
       assignedRestaurantId: restId,
       salt,
       passwordHash: hashPin(pwd, salt),
@@ -1334,7 +1335,8 @@ export function createLocalServerApp(customOptions = {}) {
         username: normalizedUsername,
         name: fullName,
         email: normalizedEmail,
-        assignedRestaurantId: acc.role === 'restaurateur' ? restId : acc.assignedRestaurantId,
+        assignedRestaurantId:
+          acc.role === 'restaurateur' || acc.role === 'serveur' ? restId : acc.assignedRestaurantId,
         updatedAt: new Date().toISOString(),
       };
       return updatedAccount;
@@ -1436,7 +1438,7 @@ export function createLocalServerApp(customOptions = {}) {
     const accounts = authRecord.accounts || [];
     let found = false;
     const nextAccounts = accounts.map((acc) => {
-      if (acc.id !== targetId || acc.role !== 'restaurateur') return acc;
+      if (acc.id !== targetId || (acc.role !== 'restaurateur' && acc.role !== 'serveur')) return acc;
       found = true;
       return {
         ...acc,
@@ -1446,7 +1448,7 @@ export function createLocalServerApp(customOptions = {}) {
     });
 
     if (!found) {
-      return res.status(404).json({ error: 'Compte restaurateur introuvable.' });
+      return res.status(404).json({ error: 'Compte restaurant introuvable.' });
     }
 
     writeAuthRecord({ ...authRecord, accounts: nextAccounts, updatedAt: new Date().toISOString() });
@@ -1663,6 +1665,11 @@ export function createLocalServerApp(customOptions = {}) {
   // Protected catalog write endpoint (authenticated Pro session + strict RBAC enforcement)
   app.put('/api/catalog', requireLocalProAuth, (req, res) => {
     const session = req.localSession;
+    if (session.role === 'serveur') {
+      return res.status(403).json({
+        error: 'Permission refusée : un compte serveur ne peut pas modifier le catalogue ou les prix.',
+      });
+    }
     const { state, baseUpdatedAt, lastCloudSyncAt } = req.body || {};
     if (!state || !Array.isArray(state.restaurants) || !Array.isArray(state.menuItems)) {
       return res.status(400).json({ error: 'Invalid catalog payload.' });
@@ -1717,6 +1724,11 @@ export function createLocalServerApp(customOptions = {}) {
   // Protected local image upload endpoint (dish photos only for restaurateur)
   app.post('/api/assets/upload', requireLocalProAuth, (req, res) => {
     const session = req.localSession;
+    if (session.role === 'serveur') {
+      return res.status(403).json({
+        error: 'Permission refusée : un compte serveur ne peut pas importer d’images de plats ou de logos.',
+      });
+    }
     const { restaurantId, folder, fileName, dataUrl } = req.body || {};
     if (!restaurantId || !dataUrl || typeof dataUrl !== 'string') {
       return res.status(400).json({ error: 'Missing restaurantId or dataUrl.' });

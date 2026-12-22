@@ -80,7 +80,7 @@ export const PWAInstallButton: React.FC<PWAInstallButtonProps> = ({ loungeTheme 
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
                   aria-label={t.menu.close}
-                  className={`min-h-[44px] min-w-[44px] -mt-2 -mr-2 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
+                  className={`min-h-[44px] min-w-[44px] -mt-2 -me-2 flex items-center justify-center rounded-lg transition-colors cursor-pointer ${
                     loungeTheme
                       ? 'text-[#543D2E] hover:text-[#263D35] hover:bg-[#D6C5A2]/50'
                       : 'text-zinc-400 hover:text-white hover:bg-zinc-800'

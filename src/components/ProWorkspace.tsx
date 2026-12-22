@@ -39,6 +39,9 @@ import { PWAInstallButton } from './PWAInstallButton';
 import { AdminDashboard } from './pro/AdminDashboard';
 import { ProAuthGate } from './pro/ProAuthGate';
 import { RestaurateurDashboard } from './pro/RestaurateurDashboard';
+import { ServeurDashboard } from './pro/ServeurDashboard';
+import { TranslationBackfillPanel } from './pro/TranslationBackfillPanel';
+import { TranslationEntryMap } from '../types/menu';
 
 const LEGACY_SESSION_KEY = 'smartmenu_qr_pro_user_id';
 const ADMIN_MODE_KEY = 'smartmenu_qr_admin_mode_v1';
@@ -82,6 +85,7 @@ interface ProWorkspaceProps {
     username: string;
     password: string;
     restaurantId: string;
+    role?: 'restaurateur' | 'serveur';
   }) => Promise<boolean | { ok: boolean; error?: string }> | boolean | void;
   onUpdateOwnerProfile: (payload: {
     userId: string;
@@ -117,6 +121,7 @@ interface ProWorkspaceProps {
   onRecoveryComplete?: () => void;
   onAuthUserChange?: (user: PlatformUser | null) => void;
   onLocalAuthSuccess?: () => Promise<void>;
+  onTranslationsUpdated?: (restaurantId: string, mergedMap: TranslationEntryMap) => void;
 }
 
 export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
@@ -154,6 +159,7 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
   onRecoveryComplete,
   onAuthUserChange,
   onLocalAuthSuccess,
+  onTranslationsUpdated,
 }) => {
   const { t, language } = useLanguage();
   const { showToast } = useToast();
@@ -239,7 +245,10 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
         .then((user) => {
           if (!mounted) return;
           setLocalAccountUser(user);
-          if (user?.role === 'restaurateur' && user.assignedRestaurantId) {
+          if (
+            (user?.role === 'restaurateur' || user?.role === 'serveur') &&
+            user.assignedRestaurantId
+          ) {
             onSelectRestaurant(user.assignedRestaurantId);
           }
         })
@@ -260,7 +269,10 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       .then((user) => {
         if (!mounted) return;
         setSupabaseUser(user);
-        if (user?.role === 'restaurateur' && user.assignedRestaurantId) {
+        if (
+          (user?.role === 'restaurateur' || user?.role === 'serveur') &&
+          user.assignedRestaurantId
+        ) {
           onSelectRestaurant(user.assignedRestaurantId);
         }
       })
@@ -345,7 +357,10 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
       setLocalAccountUser(user);
     }
 
-    if (user.role === 'restaurateur' && user.assignedRestaurantId) {
+    if (
+      (user.role === 'restaurateur' || user.role === 'serveur') &&
+      user.assignedRestaurantId
+    ) {
       onSelectRestaurant(user.assignedRestaurantId);
     } else if (user.role === 'super_admin') {
       setAdminMode('overview');
@@ -569,9 +584,9 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
     );
   }
 
-  // Strict isolation: Restaurateur can ONLY access their assigned restaurant
+  // Strict isolation: Restaurateur and Serveur can ONLY access their assigned restaurant
   const scopedRestaurant =
-    currentUser.role === 'restaurateur'
+    currentUser.role === 'restaurateur' || currentUser.role === 'serveur'
       ? restaurants.find((r) => r.id === currentUser.assignedRestaurantId) ?? null
       : restaurants.find((r) => r.id === activeRestaurantId) ?? restaurants[0] ?? null;
 
@@ -593,7 +608,11 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
             </button>
 
             <p className="text-xs sm:text-sm font-semibold text-orange-400 tracking-wide">
-              {currentUser.role === 'super_admin' ? t.pro.adminNotice : t.pro.isolatedNotice}
+              {currentUser.role === 'super_admin'
+                ? t.pro.adminNotice
+                : currentUser.role === 'serveur'
+                  ? t.pro.serveurIsolatedNotice
+                  : t.pro.isolatedNotice}
             </p>
             <h1 className="mt-1 font-display text-3xl sm:text-5xl font-bold text-white tracking-tight">
               {t.pro.title}
@@ -649,7 +668,7 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
               </>
             )}
 
-            {currentUser.role === 'restaurateur' && (
+            {(currentUser.role === 'restaurateur' || currentUser.role === 'serveur') && (
               <button
                 type="button"
                 onClick={() => setShowOwnerPasswordBox((prev) => !prev)}
@@ -687,8 +706,9 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           </div>
         </div>
 
-        {/* Isolated Restaurateur Password Change Panel */}
-        {currentUser.role === 'restaurateur' && showOwnerPasswordBox && (
+        {/* Isolated Staff Password Change Panel (Restaurateur / Serveur) */}
+        {(currentUser.role === 'restaurateur' || currentUser.role === 'serveur') &&
+          showOwnerPasswordBox && (
           <form
             onSubmit={handleOwnerChangePassword}
             className="rounded-2xl bg-[#141418] border border-orange-500/40 p-5 grid grid-cols-1 sm:grid-cols-4 gap-3 items-end"
@@ -863,30 +883,40 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
 
         {/* Role-Based Views */}
         {currentUser.role === 'super_admin' && adminMode === 'overview' && (
-          <AdminDashboard
-            restaurants={restaurants}
-            categories={categories}
-            menuItems={menuItems}
-            users={users}
-            onAddRestaurant={onAddRestaurant}
-            onUpdateRestaurant={onUpdateRestaurant}
-            onToggleRestaurantStatus={onToggleRestaurantStatus}
-            onDeleteRestaurant={onDeleteRestaurant}
-            onCreateOwnerAccount={onCreateOwnerAccount}
-            onUpdateOwnerProfile={async (payload) => {
-              const updated = await onUpdateOwnerProfile(payload);
-              return updated;
-            }}
-            onToggleUserActive={onToggleUserActive}
-            onReassignOwner={onReassignOwner}
-            onResetUserPassword={onResetUserPassword}
-            onManageRestaurant={(id) => {
-              onSelectRestaurant(id);
-              setAdminMode('venue');
-            }}
-            onOpenQr={onOpenQr}
-            onOpenCustomerMenu={onOpenCustomerMenu}
-          />
+          <div className="space-y-6">
+            <TranslationBackfillPanel
+              restaurants={restaurants}
+              categories={categories}
+              menuItems={menuItems}
+              isSuperAdmin
+              defaultCollapsed
+              onTranslationsUpdated={onTranslationsUpdated}
+            />
+            <AdminDashboard
+              restaurants={restaurants}
+              categories={categories}
+              menuItems={menuItems}
+              users={users}
+              onAddRestaurant={onAddRestaurant}
+              onUpdateRestaurant={onUpdateRestaurant}
+              onToggleRestaurantStatus={onToggleRestaurantStatus}
+              onDeleteRestaurant={onDeleteRestaurant}
+              onCreateOwnerAccount={onCreateOwnerAccount}
+              onUpdateOwnerProfile={async (payload) => {
+                const updated = await onUpdateOwnerProfile(payload);
+                return updated;
+              }}
+              onToggleUserActive={onToggleUserActive}
+              onReassignOwner={onReassignOwner}
+              onResetUserPassword={onResetUserPassword}
+              onManageRestaurant={(id) => {
+                onSelectRestaurant(id);
+                setAdminMode('venue');
+              }}
+              onOpenQr={onOpenQr}
+              onOpenCustomerMenu={onOpenCustomerMenu}
+            />
+          </div>
         )}
 
         {currentUser.role === 'super_admin' && adminMode === 'account' && (
@@ -1174,10 +1204,18 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
           </div>
         )}
 
-        {currentUser.role === 'restaurateur' && !scopedRestaurant && (
-          <div className="rounded-2xl bg-[#141418] border border-orange-500/40 p-6 text-sm text-zinc-300">
-            {t.pro.unassignedDashboardNotice}
-          </div>
+        {(currentUser.role === 'restaurateur' || currentUser.role === 'serveur') &&
+          !scopedRestaurant && (
+            <div className="rounded-2xl bg-[#141418] border border-orange-500/40 p-6 text-sm text-zinc-300">
+              {t.pro.unassignedDashboardNotice}
+            </div>
+          )}
+
+        {currentUser.role === 'serveur' && scopedRestaurant && (
+          <ServeurDashboard
+            restaurant={scopedRestaurant}
+            onOpenCustomerMenu={onOpenCustomerMenu}
+          />
         )}
 
         {((currentUser.role === 'super_admin' && adminMode === 'venue') ||
@@ -1194,6 +1232,15 @@ export const ProWorkspace: React.FC<ProWorkspaceProps> = ({
                   <span>{t.pro.tabOverview}</span>
                 </button>
               )}
+
+              <TranslationBackfillPanel
+                restaurants={[scopedRestaurant]}
+                categories={categories}
+                menuItems={menuItems}
+                isSuperAdmin={currentUser.role === 'super_admin'}
+                defaultCollapsed
+                onTranslationsUpdated={onTranslationsUpdated}
+              />
 
               <RestaurateurDashboard
                 restaurant={scopedRestaurant}

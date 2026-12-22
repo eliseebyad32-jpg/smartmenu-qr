@@ -1,4 +1,4 @@
-import { Category, MenuItem, PlatformUser, Restaurant } from '../types/menu';
+import { Category, MenuItem, PlatformUser, Restaurant, UserRole } from '../types/menu';
 import { isSafeRasterDataUrl, optimizeBlobToBoundedImage } from '../utils/imageUpload';
 import {
   clearOutbox,
@@ -17,6 +17,7 @@ import {
   canEditRestaurant,
   canManageCategory,
   canManageMenuForRestaurant,
+  canPushServerSync,
   canToggleRestaurantStatus,
 } from './permissions';
 import {
@@ -30,7 +31,7 @@ let memoryLocalAuthToken: string | null = null;
 let inFlightLocalRestore: Promise<{
   ok: boolean;
   user?: PlatformUser | null;
-  role?: 'restaurateur' | 'super_admin';
+  role?: UserRole;
   restaurantId?: string | null;
 }> | null = null;
 
@@ -118,7 +119,7 @@ export interface LocalWifiConfig {
 export interface LocalAuthStatus {
   pinConfigured: boolean;
   authenticated: boolean;
-  role: 'super_admin' | 'restaurateur' | null;
+  role: UserRole | null;
   restaurantId: string | null;
   expiresAt: string | null;
   localhostSetupAllowed: boolean;
@@ -129,7 +130,7 @@ export interface LocalAuthResult {
   error?: string;
   retryAfterSeconds?: number;
   remainingAttempts?: number;
-  role?: 'restaurateur' | 'super_admin';
+  role?: UserRole;
   restaurantId?: string | null;
 }
 
@@ -476,7 +477,7 @@ export async function loginLocalServerAccount(
 export async function restoreLocalServerSession(): Promise<{
   ok: boolean;
   user?: PlatformUser | null;
-  role?: 'restaurateur' | 'super_admin';
+  role?: UserRole;
   restaurantId?: string | null;
 }> {
   if (typeof window === 'undefined') return { ok: false };
@@ -565,7 +566,7 @@ export async function restoreLocalServerSession(): Promise<{
         refreshToken?: string;
         refreshExpiresAt?: string;
         user?: PlatformUser | null;
-        role?: 'restaurateur' | 'super_admin';
+        role?: UserRole;
         restaurantId?: string | null;
         reason?: string;
       };
@@ -869,7 +870,7 @@ export function canActorReplayMutation(
   mut: PendingSyncMutation,
   localState?: Pick<PlatformState, 'categories' | 'menuItems'>
 ): boolean {
-  if (!actor || !actor.isActive) return false;
+  if (!actor || !actor.isActive || !canPushServerSync(actor)) return false;
   if (mut.authorUserId && mut.authorUserId !== actor.id) return false;
 
   if (mut.entityType === 'restaurant') {

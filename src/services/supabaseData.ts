@@ -1,10 +1,13 @@
 import {
   Category,
+  CustomerOrderTracking,
   MenuItem,
+  OrderStatus,
   PlatformUser,
   Restaurant,
   RestaurantOrder,
   RestaurantOrderLine,
+  UserRole,
 } from '../types/menu';
 import {
   clearRenewableRefreshToken,
@@ -96,7 +99,7 @@ interface DbProfileRow {
   username?: string | null;
   full_name: string;
   email: string;
-  role: 'super_admin' | 'restaurateur';
+  role: UserRole;
   restaurant_id: string | null;
   is_active: boolean;
 }
@@ -228,12 +231,15 @@ function mapRowToMenuItem(row: DbMenuItemRow): MenuItem {
 }
 
 function mapProfileToPlatformUser(row: DbProfileRow): PlatformUser {
-  const normalizedRole =
-    String(row.role ?? '')
-      .trim()
-      .toLowerCase() === 'super_admin'
+  const rawRole = String(row.role ?? '')
+    .trim()
+    .toLowerCase();
+  const normalizedRole: UserRole =
+    rawRole === 'super_admin'
       ? 'super_admin'
-      : 'restaurateur';
+      : rawRole === 'serveur'
+        ? 'serveur'
+        : 'restaurateur';
 
   const isActive =
     typeof row.is_active === 'boolean'
@@ -835,6 +841,19 @@ export async function signInWithSupabase(
       if (res.refresh_token) {
         await saveRenewableRefreshToken('supabase', res.refresh_token, res.refresh_expires_at);
       }
+      if (mapped.email && mapped.email.includes('@')) {
+        try {
+          const { data: jwtData, error: jwtErr } = await supabase.auth.signInWithPassword({
+            email: mapped.email.trim().toLowerCase(),
+            password,
+          });
+          if (jwtErr || jwtData.user?.id !== mapped.id) {
+            await supabase.auth.signOut().catch(() => null);
+          }
+        } catch {
+          await supabase.auth.signOut().catch(() => null);
+        }
+      }
       return { user: mapped };
     }
 
@@ -1206,12 +1225,18 @@ export async function createOwnerAccountInSupabase(payload: {
   password: string;
   restaurantId: string;
   email?: string;
+  role?: 'restaurateur' | 'serveur';
 }): Promise<PlatformUser> {
+  const targetRole: 'restaurateur' | 'serveur' =
+    payload.role === 'serveur' ? 'serveur' : 'restaurateur';
   const email = (payload.email || '').trim().toLowerCase();
-  if (!email || !email.includes('@')) {
+  if (targetRole === 'restaurateur' && (!email || !email.includes('@'))) {
     throw new Error(
       'Une adresse e-mail valide est requise pour créer le compte dans Supabase Authentication.'
     );
+  }
+  if (email && !email.includes('@')) {
+    throw new Error('Adresse e-mail invalide.');
   }
   if (payload.password.length < 6) {
     throw new Error('Le mot de passe doit contenir au moins 6 caractères pour Supabase Authentication.');
@@ -1222,6 +1247,7 @@ export async function createOwnerAccountInSupabase(payload: {
     user: DbProfileRow;
   }>({
     action: 'create_restaurateur',
+    role: targetRole,
     email,
     password: payload.password,
     fullName: payload.name.trim(),
@@ -1669,20 +1695,53 @@ interface DbRestaurantOrderLineRow {
   note?: string;
 }
 
+const VALID_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
+  'new',
+  'accepted',
+  'preparing',
+  'ready',
+  'served',
+  'cancelled',
+]);
+
+function normalizeOrderStatus(raw: unknown, isRead: boolean): OrderStatus {
+  const candidate = String(raw || '').trim().toLowerCase() as OrderStatus;
+  if (VALID_ORDER_STATUSES.has(candidate)) {
+    return candidate;
+  }
+  return isRead ? 'accepted' : 'new';
+}
+
 interface DbRestaurantOrderRow {
   id: string;
   restaurant_id: string;
   table_number: string;
   items: DbRestaurantOrderLineRow[] | null;
   total_fc: number | string;
+  status?: string | null;
+  status_updated_at?: string | null;
+  tracking_token?: string | null;
   is_read: boolean;
   read_at?: string | null;
   created_at: string;
 }
 
-function mapRowToRestaurantOrder(row: DbRestaurantOrderRow): RestaurantOrder {
-  const rawLines = Array.isArray(row.items) ? row.items : [];
-  const lines: RestaurantOrderLine[] = rawLines.map((line) => {
+interface DbCustomerOrderTrackingRow {
+  id: string;
+  restaurant_id: string;
+  restaurant_name?: string | null;
+  restaurant_slug?: string | null;
+  table_number: string;
+  items: DbRestaurantOrderLineRow[] | null;
+  total_fc: number | string;
+  status?: string | null;
+  status_updated_at?: string | null;
+  created_at: string;
+}
+
+function mapRawOrderLines(raw: DbRestaurantOrderLineRow[] | null): RestaurantOrderLine[] {
+  const rawLines = Array.isArray(raw) ? raw : [];
+  return rawLines.map((line) => {
     const qty = Math.max(1, Number(line.quantity) || 1);
     const unitPrice = Math.max(0, Number(line.unit_price_fc) || 0);
     const lineTotal = Math.max(0, Number(line.line_total_fc) || unitPrice * qty);
@@ -1698,14 +1757,20 @@ function mapRowToRestaurantOrder(row: DbRestaurantOrderRow): RestaurantOrder {
       ...(line.note ? { note: String(line.note) } : {}),
     };
   });
+}
 
+function mapRowToRestaurantOrder(row: DbRestaurantOrderRow): RestaurantOrder {
+  const isRead = Boolean(row.is_read);
   return {
     id: row.id,
     restaurantId: row.restaurant_id,
     tableNumber: String(row.table_number || '').trim(),
-    items: lines,
+    items: mapRawOrderLines(row.items),
     totalFc: Math.max(0, Number(row.total_fc) || 0),
-    isRead: Boolean(row.is_read),
+    status: normalizeOrderStatus(row.status, isRead),
+    statusUpdatedAt: row.status_updated_at ?? null,
+    ...(row.tracking_token ? { trackingToken: String(row.tracking_token).trim() } : {}),
+    isRead,
     readAt: row.read_at ?? null,
     createdAt: row.created_at,
   };
@@ -1766,7 +1831,7 @@ export async function placeTableOrderInSupabase(payload: {
 
 export async function fetchRestaurantOrdersFromSupabase(
   restaurantId: string,
-  limit = 100
+  limit = 500
 ): Promise<RestaurantOrder[]> {
   const supabase = getSupabaseClient();
   if (!supabase) return [];
@@ -1786,6 +1851,51 @@ export async function fetchRestaurantOrdersFromSupabase(
 
   const rows = Array.isArray(data) ? (data as DbRestaurantOrderRow[]) : [];
   return rows.map(mapRowToRestaurantOrder);
+}
+
+export async function updateRestaurantOrderStatusInSupabase(
+  orderId: string,
+  status: OrderStatus
+): Promise<RestaurantOrder> {
+  const supabase = getSupabaseClient();
+  if (!supabase) {
+    throw new Error('Supabase not configured');
+  }
+
+  const { data, error } = await supabase.rpc('update_restaurant_order_status', {
+    p_order_id: orderId,
+    p_status: status,
+    p_session_token: memorySupabaseSessionToken,
+  });
+
+  if (error || !data) {
+    if (isRpcMissingError(error)) {
+      throw new Error(
+        'Le suivi des statuts (update_restaurant_order_status) nécessite de réexécuter la migration SQL dans Supabase.'
+      );
+    }
+    throw toSupabaseError(error, 'Impossible de mettre à jour le statut de la commande.');
+  }
+
+  const updated = mapRowToRestaurantOrder(data as DbRestaurantOrderRow);
+
+  // Also broadcast directly via Supabase Realtime REST API on the order's secret token channel
+  // so customers receive instant live updates even without direct table SELECT permissions.
+  if (updated.trackingToken) {
+    const broadcastChannel = supabase.channel(`order-tracking:${updated.trackingToken}`);
+    void broadcastChannel
+      .httpSend('order_status', {
+        id: updated.id,
+        status: updated.status,
+        statusUpdatedAt: updated.statusUpdatedAt,
+      })
+      .catch(() => null)
+      .finally(() => {
+        void supabase.removeChannel(broadcastChannel);
+      });
+  }
+
+  return updated;
 }
 
 export async function markRestaurantOrderReadInSupabase(
@@ -1874,3 +1984,81 @@ export function subscribeToRestaurantOrders(
     void supabase.removeChannel(channel);
   };
 }
+
+export async function fetchCustomerOrderTrackingFromSupabase(
+  orderId: string,
+  trackingToken: string
+): Promise<CustomerOrderTracking | null> {
+  const supabase = getSupabaseClient();
+  const cleanId = orderId.trim();
+  const cleanToken = trackingToken.trim();
+  if (!supabase || !cleanId || cleanToken.length < 16) {
+    return null;
+  }
+
+  const { data, error } = await supabase.rpc('get_customer_order_tracking', {
+    p_order_id: cleanId,
+    p_tracking_token: cleanToken,
+  });
+
+  if (error) {
+    if (isOrderSchemaMissingError(error)) {
+      throw new Error(
+        'Le suivi client (get_customer_order_tracking) nécessite d’exécuter la migration SQL mise à jour dans Supabase.'
+      );
+    }
+    throw toSupabaseError(error, 'Impossible de charger le suivi de votre commande.');
+  }
+
+  if (!data || typeof data !== 'object') {
+    return null;
+  }
+
+  const row = data as DbCustomerOrderTrackingRow;
+  return {
+    id: row.id,
+    restaurantId: row.restaurant_id,
+    restaurantName: String(row.restaurant_name || '').trim(),
+    restaurantSlug: String(row.restaurant_slug || row.restaurant_id || '').trim(),
+    tableNumber: String(row.table_number || '').trim(),
+    items: mapRawOrderLines(row.items),
+    totalFc: Math.max(0, Number(row.total_fc) || 0),
+    status: normalizeOrderStatus(row.status, false),
+    statusUpdatedAt: row.status_updated_at ?? null,
+    createdAt: row.created_at,
+  };
+}
+
+export function subscribeToCustomerOrderTracking(
+  trackingToken: string,
+  orderId: string,
+  onUpdate: (update: { status: OrderStatus; statusUpdatedAt?: string | null }) => void
+): () => void {
+  const supabase = getSupabaseClient();
+  const cleanToken = trackingToken.trim();
+  const cleanId = orderId.trim();
+  if (!supabase || !cleanToken || !cleanId) return () => undefined;
+
+  const channel = supabase
+    .channel(`order-tracking:${cleanToken}`)
+    .on('broadcast', { event: 'order_status' }, (message) => {
+      const payload = (message?.payload ?? {}) as {
+        id?: string;
+        status?: string;
+        statusUpdatedAt?: string | null;
+        status_updated_at?: string | null;
+      };
+      if (payload.id && payload.id !== cleanId) return;
+      if (!payload.status) return;
+      onUpdate({
+        status: normalizeOrderStatus(payload.status, false),
+        statusUpdatedAt: payload.statusUpdatedAt ?? payload.status_updated_at ?? null,
+      });
+    })
+    .subscribe();
+
+  return () => {
+    void supabase.removeChannel(channel);
+  };
+}
+

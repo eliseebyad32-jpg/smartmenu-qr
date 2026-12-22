@@ -34,13 +34,13 @@ create table if not exists public.restaurants (
   updated_at timestamptz not null default now()
 );
 
--- 2. PROFILES TABLE (RBAC: super_admin | restaurateur)
+-- 2. PROFILES TABLE (RBAC: super_admin | restaurateur | serveur)
 create table if not exists public.profiles (
   id uuid primary key default gen_random_uuid(),
   username text,
   full_name text not null,
   email text not null default '',
-  role text not null check (role in ('super_admin', 'restaurateur')),
+  role text not null check (role in ('super_admin', 'restaurateur', 'serveur')),
   restaurant_id text references public.restaurants(id) on delete set null,
   is_active boolean not null default true,
   created_at timestamptz not null default now(),
@@ -50,6 +50,10 @@ create table if not exists public.profiles (
 -- Upgrade existing profiles/restaurants tables non-destructively so accounts can use simple usernames
 -- without requiring a separate auth.users signup or valid email address.
 alter table public.profiles drop constraint if exists profiles_id_fkey;
+alter table public.profiles drop constraint if exists profiles_role_check;
+alter table public.profiles
+  add constraint profiles_role_check
+  check (role in ('super_admin', 'restaurateur', 'serveur'));
 alter table public.profiles alter column id set default gen_random_uuid();
 alter table public.profiles add column if not exists username text;
 alter table public.profiles alter column email set default '';
@@ -283,6 +287,38 @@ security definer
 set search_path = public, extensions
 as $$
   select public.owns_restaurant_actor(target_restaurant_id, null);
+$$;
+
+-- Dedicated order-messaging access check (allows both active restaurateur & active serveur
+-- for their single assigned restaurant, while keeping owns_restaurant strictly restaurateur-only
+-- so serveur accounts NEVER gain catalog/category/dish write privileges).
+create or replace function public.can_access_restaurant_orders_actor(
+  target_restaurant_id text,
+  p_session_token text default null
+)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select exists (
+    select 1 from public.profiles
+    where id = public.resolve_actor_profile_id(p_session_token)
+      and lower(trim(role)) in ('restaurateur', 'serveur')
+      and restaurant_id = target_restaurant_id
+      and is_active = true
+  );
+$$;
+
+create or replace function public.can_access_restaurant_orders(target_restaurant_id text)
+returns boolean
+language sql
+stable
+security definer
+set search_path = public, extensions
+as $$
+  select public.can_access_restaurant_orders_actor(target_restaurant_id, null);
 $$;
 
 create or replace function public.serialize_profile(p public.profiles)
@@ -1234,6 +1270,7 @@ set search_path = public, extensions
 as $$
 declare
   v_rest_id text;
+  v_role text;
 begin
   if not public.is_super_admin_actor(p_session_token) then
     raise exception 'Permission denied: super_admin only';
@@ -1241,22 +1278,32 @@ begin
 
   v_rest_id := nullif(trim(coalesce(p_restaurant_id, '')), '');
 
+  select role into v_role
+  from public.profiles
+  where id = p_user_id;
+
+  if not found or v_role not in ('restaurateur', 'serveur') then
+    return;
+  end if;
+
   update public.profiles
   set restaurant_id = v_rest_id,
       updated_at = now()
   where id = p_user_id
-    and role = 'restaurateur';
+    and role in ('restaurateur', 'serveur');
 
-  update public.restaurants
-  set owner_id = null
-  where owner_id = p_user_id
-    and id is distinct from v_rest_id;
-
-  if v_rest_id is not null then
+  if v_role = 'restaurateur' then
     update public.restaurants
-    set owner_id = p_user_id
-    where id = v_rest_id
-      and owner_id is null;
+    set owner_id = null
+    where owner_id = p_user_id
+      and id is distinct from v_rest_id;
+
+    if v_rest_id is not null then
+      update public.restaurants
+      set owner_id = p_user_id
+      where id = v_rest_id
+        and owner_id is null;
+    end if;
   end if;
 end;
 $$;
@@ -1322,7 +1369,7 @@ begin
     raise exception 'Cette adresse e-mail est déjà utilisée.';
   end if;
 
-  if v_existing.role = 'restaurateur' and v_rest_id is not null then
+  if v_existing.role in ('restaurateur', 'serveur') and v_rest_id is not null then
     if not exists (select 1 from public.restaurants where id = v_rest_id) then
       raise exception 'Restaurant assigné introuvable.';
     end if;
@@ -1332,7 +1379,7 @@ begin
   set username = v_username,
       full_name = v_full_name,
       email = v_email,
-      restaurant_id = case when role = 'restaurateur' then v_rest_id else restaurant_id end,
+      restaurant_id = case when role in ('restaurateur', 'serveur') then v_rest_id else restaurant_id end,
       updated_at = now()
   where id = p_user_id
   returning * into v_updated;
@@ -1737,6 +1784,7 @@ grant insert, update, delete on public.restaurants, public.categories, public.me
 grant select, insert, update, delete on public.profiles to authenticated;
 grant execute on function public.is_super_admin() to anon, authenticated;
 grant execute on function public.owns_restaurant(text) to anon, authenticated;
+grant execute on function public.can_access_restaurant_orders(text) to anon, authenticated;
 grant execute on function public.get_auth_bootstrap_status() to anon, authenticated;
 grant execute on function public.setup_initial_super_admin(text, text, text, text) to anon, authenticated;
 grant execute on function public.login_with_identifier(text, text) to anon, authenticated;
@@ -1998,16 +2046,57 @@ create table if not exists public.restaurant_orders (
   table_number text not null check (char_length(trim(table_number)) between 1 and 40),
   items jsonb not null default '[]'::jsonb,
   total_fc numeric(12, 0) not null check (total_fc >= 0),
+  status text not null default 'new',
+  status_updated_at timestamptz not null default now(),
+  tracking_token text not null default encode(gen_random_bytes(24), 'hex'),
   is_read boolean not null default false,
   read_at timestamptz,
   created_at timestamptz not null default now()
 );
+
+alter table public.restaurant_orders
+  add column if not exists status text not null default 'new';
+
+alter table public.restaurant_orders
+  add column if not exists status_updated_at timestamptz not null default now();
+
+alter table public.restaurant_orders
+  add column if not exists tracking_token text;
+
+update public.restaurant_orders
+   set tracking_token = encode(gen_random_bytes(24), 'hex')
+ where tracking_token is null
+    or trim(tracking_token) = '';
+
+alter table public.restaurant_orders
+  alter column tracking_token set default encode(gen_random_bytes(24), 'hex');
+
+alter table public.restaurant_orders
+  alter column tracking_token set not null;
+
+alter table public.restaurant_orders
+  drop constraint if exists restaurant_orders_status_check;
+
+update public.restaurant_orders
+   set status = case when is_read then 'accepted' else 'new' end
+ where status is null
+    or status not in ('new', 'accepted', 'preparing', 'ready', 'served', 'cancelled');
+
+alter table public.restaurant_orders
+  add constraint restaurant_orders_status_check
+  check (status in ('new', 'accepted', 'preparing', 'ready', 'served', 'cancelled'));
 
 create index if not exists idx_restaurant_orders_rest_created
   on public.restaurant_orders (restaurant_id, created_at desc);
 
 create index if not exists idx_restaurant_orders_rest_unread
   on public.restaurant_orders (restaurant_id, is_read, created_at desc);
+
+create index if not exists idx_restaurant_orders_rest_status
+  on public.restaurant_orders (restaurant_id, status, created_at desc);
+
+create unique index if not exists idx_restaurant_orders_tracking_token
+  on public.restaurant_orders (tracking_token);
 
 create or replace function public.place_table_order(
   p_restaurant_id text,
@@ -2030,6 +2119,7 @@ declare
   v_line_total numeric(12, 0);
   v_total_fc numeric(12, 0) := 0;
   v_normalized_items jsonb := '[]'::jsonb;
+  v_tracking_token text := encode(gen_random_bytes(24), 'hex');
   v_menu_row record;
   v_saved public.restaurant_orders;
 begin
@@ -2110,6 +2200,9 @@ begin
     table_number,
     items,
     total_fc,
+    status,
+    status_updated_at,
+    tracking_token,
     is_read
   )
   values (
@@ -2117,6 +2210,9 @@ begin
     v_table,
     v_normalized_items,
     v_total_fc,
+    'new',
+    now(),
+    v_tracking_token,
     false
   )
   returning * into v_saved;
@@ -2128,7 +2224,7 @@ $$;
 create or replace function public.list_restaurant_orders(
   p_restaurant_id text,
   p_session_token text default null,
-  p_limit int default 100
+  p_limit int default 500
 )
 returns setof public.restaurant_orders
 language plpgsql
@@ -2138,7 +2234,7 @@ set search_path = public, extensions
 as $$
 declare
   v_rest_id text := trim(coalesce(p_restaurant_id, ''));
-  v_limit int := least(greatest(coalesce(p_limit, 100), 1), 200);
+  v_limit int := least(greatest(coalesce(p_limit, 500), 1), 2000);
 begin
   if v_rest_id = '' then
     raise exception 'Établissement requis.';
@@ -2146,9 +2242,9 @@ begin
 
   if not (
     public.is_super_admin_actor(p_session_token)
-    or public.owns_restaurant_actor(v_rest_id, p_session_token)
+    or public.can_access_restaurant_orders_actor(v_rest_id, p_session_token)
   ) then
-    raise exception 'Permission denied: restaurant orders are isolated per owner';
+    raise exception 'Permission denied: restaurant orders are isolated per restaurant';
   end if;
 
   return query
@@ -2157,6 +2253,53 @@ begin
     where restaurant_id = v_rest_id
     order by created_at desc
     limit v_limit;
+end;
+$$;
+
+create or replace function public.update_restaurant_order_status(
+  p_order_id uuid,
+  p_status text,
+  p_session_token text default null
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_rest_id text;
+  v_next_status text := lower(trim(coalesce(p_status, '')));
+  v_updated public.restaurant_orders;
+begin
+  if v_next_status not in ('new', 'accepted', 'preparing', 'ready', 'served', 'cancelled') then
+    raise exception 'Statut de commande invalide.';
+  end if;
+
+  select restaurant_id
+    into v_rest_id
+  from public.restaurant_orders
+  where id = p_order_id;
+
+  if not found then
+    raise exception 'Commande introuvable.';
+  end if;
+
+  if not (
+    public.is_super_admin_actor(p_session_token)
+    or public.can_access_restaurant_orders_actor(v_rest_id, p_session_token)
+  ) then
+    raise exception 'Permission denied: cannot update orders for another restaurant';
+  end if;
+
+  update public.restaurant_orders
+     set status = v_next_status,
+         status_updated_at = now(),
+         is_read = case when v_next_status <> 'new' then true else is_read end,
+         read_at = case when v_next_status <> 'new' then coalesce(read_at, now()) else read_at end
+   where id = p_order_id
+  returning * into v_updated;
+
+  return to_jsonb(v_updated);
 end;
 $$;
 
@@ -2186,7 +2329,7 @@ begin
 
   if not (
     public.is_super_admin_actor(p_session_token)
-    or public.owns_restaurant_actor(v_rest_id, p_session_token)
+    or public.can_access_restaurant_orders_actor(v_rest_id, p_session_token)
   ) then
     raise exception 'Permission denied: cannot update orders for another restaurant';
   end if;
@@ -2220,7 +2363,7 @@ begin
 
   if not (
     public.is_super_admin_actor(p_session_token)
-    or public.owns_restaurant_actor(v_rest_id, p_session_token)
+    or public.can_access_restaurant_orders_actor(v_rest_id, p_session_token)
   ) then
     raise exception 'Permission denied: cannot update orders for another restaurant';
   end if;
@@ -2236,13 +2379,94 @@ begin
 end;
 $$;
 
+create or replace function public.get_customer_order_tracking(
+  p_order_id uuid,
+  p_tracking_token text
+)
+returns jsonb
+language plpgsql
+stable
+security definer
+set search_path = public, extensions
+as $$
+declare
+  v_token text := trim(coalesce(p_tracking_token, ''));
+  v_result jsonb;
+begin
+  if p_order_id is null or char_length(v_token) < 16 then
+    return null;
+  end if;
+
+  select jsonb_build_object(
+           'id', o.id,
+           'restaurant_id', o.restaurant_id,
+           'restaurant_name', r.name,
+           'restaurant_slug', r.slug,
+           'table_number', o.table_number,
+           'items', o.items,
+           'total_fc', o.total_fc,
+           'status', o.status,
+           'status_updated_at', o.status_updated_at,
+           'created_at', o.created_at
+         )
+    into v_result
+  from public.restaurant_orders o
+  join public.restaurants r
+    on r.id = o.restaurant_id
+  where o.id = p_order_id
+    and o.tracking_token = v_token
+    and r.is_active = true
+  limit 1;
+
+  return v_result;
+end;
+$$;
+
+create or replace function public.broadcast_customer_order_status()
+returns trigger
+language plpgsql
+security definer
+set search_path = public, realtime, extensions
+as $$
+begin
+  if new.tracking_token is not null and trim(new.tracking_token) <> '' then
+    begin
+      perform realtime.send(
+        jsonb_build_object(
+          'id', new.id,
+          'status', new.status,
+          'status_updated_at', new.status_updated_at,
+          'table_number', new.table_number
+        ),
+        'order_status',
+        'order-tracking:' || new.tracking_token,
+        false
+      );
+    exception
+      when undefined_function or invalid_schema_name or insufficient_privilege or others then
+        null;
+    end;
+  end if;
+  return new;
+end;
+$$;
+
+drop trigger if exists trg_broadcast_customer_order_status on public.restaurant_orders;
+create trigger trg_broadcast_customer_order_status
+  after update of status on public.restaurant_orders
+  for each row
+  when (old.status is distinct from new.status)
+  execute function public.broadcast_customer_order_status();
+
 alter table public.restaurant_orders enable row level security;
 
 revoke all on public.restaurant_orders from public, anon;
 grant select, update on public.restaurant_orders to authenticated;
 
 grant execute on function public.place_table_order(text, text, jsonb) to anon, authenticated;
+grant execute on function public.get_customer_order_tracking(uuid, text) to anon, authenticated;
 grant execute on function public.list_restaurant_orders(text, text, int) to anon, authenticated;
+grant execute on function public.update_restaurant_order_status(uuid, text, text) to anon, authenticated;
 grant execute on function public.mark_restaurant_order_read(uuid, boolean, text) to anon, authenticated;
 grant execute on function public.mark_all_restaurant_orders_read(text, text) to anon, authenticated;
 
@@ -2250,14 +2474,14 @@ drop policy if exists "Owners or super admin view own restaurant orders" on publ
 create policy "Owners or super admin view own restaurant orders"
   on public.restaurant_orders for select
   to authenticated
-  using (public.is_super_admin() or public.owns_restaurant(restaurant_id));
+  using (public.is_super_admin() or public.can_access_restaurant_orders(restaurant_id));
 
 drop policy if exists "Owners or super admin update own restaurant orders" on public.restaurant_orders;
 create policy "Owners or super admin update own restaurant orders"
   on public.restaurant_orders for update
   to authenticated
-  using (public.is_super_admin() or public.owns_restaurant(restaurant_id))
-  with check (public.is_super_admin() or public.owns_restaurant(restaurant_id));
+  using (public.is_super_admin() or public.can_access_restaurant_orders(restaurant_id))
+  with check (public.is_super_admin() or public.can_access_restaurant_orders(restaurant_id));
 
 do $$
 begin

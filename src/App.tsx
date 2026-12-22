@@ -1,5 +1,5 @@
 import { ComponentType, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
-import { CheckCircle2, Database, RefreshCw, ShieldAlert, ShoppingBag, Wifi } from 'lucide-react';
+import { CheckCircle2, Clock, Database, RefreshCw, ShieldAlert, ShoppingBag, Wifi } from 'lucide-react';
 import { resolvePreferredImageUrl } from './components/CulinaryImage';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { Footer } from './components/Footer';
@@ -57,6 +57,13 @@ import {
   PermissionError,
 } from './services/permissions';
 import {
+  autoTranslateEntityOnSave,
+  loadTranslationsForRestaurant,
+  readCachedTranslationsMap,
+  removeEntityTranslations,
+} from './services/translationService';
+import { TranslationEntryMap } from './types/menu';
+import {
   buildNonConflictingServerMerge,
   canActorReplayMutation,
   changeOwnLocalPassword,
@@ -77,9 +84,28 @@ import {
   updateOwnLocalCredentials,
 } from './services/syncService';
 import type { LegacyReconciliationSummary } from './services/supabaseData';
-import { AppView, Category, MenuItem, PlatformUser, Restaurant } from './types/menu';
+import {
+  AppView,
+  Category,
+  CustomerOrderTracking,
+  MenuItem,
+  PlatformUser,
+  Restaurant,
+  RestaurantOrder,
+} from './types/menu';
+import {
+  buildCustomerTrackingUrl,
+  CustomerOrderReceipt,
+  isValidTrackingParams,
+  loadCustomerOrderReceipt,
+} from './utils/customerOrderStorage';
 import { getScopedCategoriesForRestaurant } from './utils/menuCategories';
-import { isTiptopLoungeTheme, buildTiptopInitialShellRestaurant, TIPTOP_DEFAULT_HERO_IMAGE } from './utils/restaurantTheme';
+import {
+  buildTiptopInitialShellRestaurant,
+  isOrderMessagingEnabled,
+  isTiptopLoungeTheme,
+  TIPTOP_DEFAULT_HERO_IMAGE,
+} from './utils/restaurantTheme';
 
 function isSupabaseEnvConfigured(): boolean {
   const rawUrl = (import.meta.env.VITE_SUPABASE_URL as string | undefined)?.trim();
@@ -132,6 +158,11 @@ const DishDetailModal = lazyWithRetry(() =>
 const QRCodeModal = lazyWithRetry(() =>
   import('./components/QRCodeModal').then((m) => ({ default: m.QRCodeModal }))
 );
+const CustomerOrderTrackingPage = lazyWithRetry(() =>
+  import('./components/CustomerOrderTrackingPage').then((m) => ({
+    default: m.CustomerOrderTrackingPage,
+  }))
+);
 
 const ACTIVE_VIEW_KEY = 'smartmenu_qr_active_view_v1';
 const OPEN_QR_STATE_KEY = 'smartmenu_qr_open_qr_v1';
@@ -141,6 +172,21 @@ function isConnectWelcomeUrl(): boolean {
   const pathname = window.location.pathname.replace(/\/+$/, '');
   const params = new URLSearchParams(window.location.search);
   return pathname === '/connect' || pathname === '/welcome' || params.get('mode') === 'connect';
+}
+
+function readInitialOrderTrackingParams(): { orderId: string; trackingToken: string } | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    const params = new URLSearchParams(window.location.search);
+    const orderId = params.get('order');
+    const trackingToken = params.get('token');
+    if (isValidTrackingParams(orderId, trackingToken)) {
+      return { orderId: orderId!.trim(), trackingToken: trackingToken!.trim() };
+    }
+    return null;
+  } catch {
+    return null;
+  }
 }
 
 function readStoredActiveView(): AppView {
@@ -156,9 +202,12 @@ function readStoredActiveView(): AppView {
     if (params.get('view') === 'pro') {
       return 'pro';
     }
-    // Public QR scan URLs (?restaurant=... or ?table=...) always open the customer menu directly
-    // with zero login gate, even if Espace Pro was opened earlier on the same browser.
-    if (params.has('restaurant') || params.has('table')) {
+    // Public QR scan or order tracking URLs always open customer view directly with zero login gate
+    if (
+      params.has('restaurant') ||
+      params.has('table') ||
+      (params.has('order') && params.has('token'))
+    ) {
       return 'customer';
     }
     const raw = window.localStorage.getItem(ACTIVE_VIEW_KEY);
@@ -205,7 +254,7 @@ function shouldProbeLocalServer(): boolean {
 }
 
 function SmartMenuShell() {
-  const { language, t, formatFC } = useLanguage();
+  const { language, t, formatFC, setDynamicTranslationsContext } = useLanguage();
   const { getCart, clearCart } = useCart();
   const { showToast } = useToast();
 
@@ -285,6 +334,12 @@ function SmartMenuShell() {
   const [selectedDish, setSelectedDish] = useState<MenuItem | null>(null);
   const [openQrSnapshot, setOpenQrSnapshot] = useState<Restaurant | null>(() => readStoredOpenQr());
   const [cartOpen, setCartOpen] = useState(false);
+  const [activeTrackingOrder, setActiveTrackingOrder] = useState<{
+    orderId: string;
+    trackingToken: string;
+    initialOrder?: CustomerOrderTracking | null;
+  } | null>(() => readInitialOrderTrackingParams());
+  const [savedOrderReceipt, setSavedOrderReceipt] = useState<CustomerOrderReceipt | null>(null);
 
   const [syncStatus, setSyncStatus] = useState<SyncStatus>(
     typeof navigator !== 'undefined' && !navigator.onLine ? 'offline' : 'online'
@@ -1165,6 +1220,53 @@ function SmartMenuShell() {
     ? getScopedCategoriesForRestaurant(categories, activeRestaurant.id, restaurantDishes)
     : [];
 
+  const translationScopeRestaurantId = displayedCustomerRestaurant?.id ?? activeRestaurant?.id ?? null;
+
+  useEffect(() => {
+    if (!translationScopeRestaurantId) {
+      setDynamicTranslationsContext(null, {});
+      return;
+    }
+
+    let cancelled = false;
+    // Apply per-restaurant cached translations immediately for zero-flicker offline-first display
+    const instantCache = readCachedTranslationsMap(translationScopeRestaurantId);
+    setDynamicTranslationsContext(translationScopeRestaurantId, instantCache);
+
+    void loadTranslationsForRestaurant(translationScopeRestaurantId).then((res) => {
+      if (cancelled) return;
+      setDynamicTranslationsContext(translationScopeRestaurantId, res.entries);
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, [translationScopeRestaurantId, setDynamicTranslationsContext]);
+
+  const handleTranslationsUpdated = useCallback(
+    (restaurantId: string | null, mergedMap: TranslationEntryMap) => {
+      if (!restaurantId || restaurantId === translationScopeRestaurantId) {
+        setDynamicTranslationsContext(translationScopeRestaurantId, mergedMap);
+      }
+    },
+    [translationScopeRestaurantId, setDynamicTranslationsContext]
+  );
+
+  const scheduleEntityTranslation = useCallback(
+    (params: { restaurant?: Restaurant; category?: Category; menuItem?: MenuItem; brandName?: string }) => {
+      if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
+      void autoTranslateEntityOnSave({
+        ...params,
+        onUpdated: handleTranslationsUpdated,
+      }).then((res) => {
+        if (res.error && !res.skipped) {
+          showToast(res.error, 'error');
+        }
+      });
+    },
+    [handleTranslationsUpdated, showToast]
+  );
+
   const currentCart = displayedCustomerRestaurant
     ? getCart(displayedCustomerRestaurant.id)
     : { items: [], orderNotes: '' };
@@ -1209,10 +1311,7 @@ function SmartMenuShell() {
       document.title = 'SMARTMENU QR';
       return;
     }
-    document.title =
-      language === 'fr'
-        ? `SMARTMENU QR — ${titleRestaurant.name}`
-        : `SMARTMENU QR — ${titleRestaurant.name} (Menu)`;
+    document.title = `SMARTMENU QR — ${titleRestaurant.name} (${t.nav.menu})`;
 
     const effectiveHeroImage =
       titleRestaurant.heroImage ||
@@ -1238,7 +1337,19 @@ function SmartMenuShell() {
       // Download ONLY the active restaurant's menu visuals in background for offline QR rescans
       scheduleRestaurantMediaCaching(activeRestaurant, restaurantDishes);
     }
-  }, [activeRestaurant, displayedCustomerRestaurant, language, restaurantDishes]);
+  }, [activeRestaurant, displayedCustomerRestaurant, language, restaurantDishes, t.nav.menu]);
+
+  useEffect(() => {
+    if (
+      activeView === 'customer' &&
+      displayedCustomerRestaurant &&
+      isOrderMessagingEnabled(displayedCustomerRestaurant)
+    ) {
+      setSavedOrderReceipt(loadCustomerOrderReceipt(displayedCustomerRestaurant.id));
+    } else {
+      setSavedOrderReceipt(null);
+    }
+  }, [activeView, displayedCustomerRestaurant, activeTrackingOrder]);
 
   const persistLocal = async (
     actionLabel: string,
@@ -1420,7 +1531,62 @@ function SmartMenuShell() {
     }
   };
 
+  const handleOpenOrderTracking = useCallback(
+    (order: RestaurantOrder) => {
+      if (!order.trackingToken || !displayedCustomerRestaurant) return;
+      const initialOrder: CustomerOrderTracking = {
+        id: order.id,
+        restaurantId: order.restaurantId,
+        restaurantName: displayedCustomerRestaurant.name,
+        restaurantSlug: displayedCustomerRestaurant.slug || displayedCustomerRestaurant.id,
+        tableNumber: order.tableNumber,
+        items: order.items,
+        totalFc: order.totalFc,
+        status: order.status,
+        statusUpdatedAt: order.statusUpdatedAt ?? order.createdAt,
+        createdAt: order.createdAt,
+      };
+      if (typeof window !== 'undefined') {
+        const nextUrl = buildCustomerTrackingUrl(
+          displayedCustomerRestaurant.slug || displayedCustomerRestaurant.id,
+          order.id,
+          order.trackingToken
+        );
+        if (nextUrl) {
+          window.history.replaceState({}, '', nextUrl);
+        }
+      }
+      setCartOpen(false);
+      setActiveTrackingOrder({
+        orderId: order.id,
+        trackingToken: order.trackingToken,
+        initialOrder,
+      });
+      setSavedOrderReceipt(loadCustomerOrderReceipt(displayedCustomerRestaurant.id));
+      if (typeof window !== 'undefined') {
+        window.scrollTo({ top: 0, behavior: 'smooth' });
+      }
+    },
+    [displayedCustomerRestaurant]
+  );
+
+  const handleBackFromTracking = useCallback(() => {
+    setActiveTrackingOrder(null);
+    if (typeof window !== 'undefined') {
+      const url = new URL(window.location.href);
+      url.searchParams.delete('order');
+      url.searchParams.delete('token');
+      window.history.replaceState({}, '', url.toString());
+    }
+    if (displayedCustomerRestaurant && isOrderMessagingEnabled(displayedCustomerRestaurant)) {
+      setSavedOrderReceipt(loadCustomerOrderReceipt(displayedCustomerRestaurant.id));
+    }
+  }, [displayedCustomerRestaurant]);
+
   const handleNavigateView = (view: AppView, sectionId?: string) => {
+    if (view === 'customer' && activeTrackingOrder) {
+      handleBackFromTracking();
+    }
     activeViewRef.current = view;
     setActiveView(view);
     try {
@@ -1544,6 +1710,7 @@ function SmartMenuShell() {
         sb.invalidateSupabaseCatalogCache();
         await refreshFromSupabase(true);
         setActiveRestaurantId(createdRest.id);
+        scheduleEntityTranslation({ restaurant: createdRest });
         return ownerError ? { ok: false, error: ownerError } : { ok: true };
       } catch (err) {
         const message = extractErrorMessage(err, t.toast.supabaseError);
@@ -1574,6 +1741,7 @@ function SmartMenuShell() {
         [...users, ownerRes.user]
       );
       handleSelectRestaurant(restId);
+      scheduleEntityTranslation({ restaurant: nextRest });
       return { ok: true };
     }
 
@@ -1603,6 +1771,7 @@ function SmartMenuShell() {
           sb.invalidateSupabaseCatalogCache();
           const syncedNext = restaurants.map((r) => (r.id === saved.id ? saved : r));
           await persistLocal('update_restaurant', syncedNext, categories, menuItems, users, true);
+          scheduleEntityTranslation({ restaurant: saved });
           return;
         } catch {
           // Fall back to local persistence + outbox queue so edits are never lost
@@ -1633,6 +1802,7 @@ function SmartMenuShell() {
     }
 
     await persistLocal('update_restaurant', next, categories, menuItems, users);
+    scheduleEntityTranslation({ restaurant: updated });
   };
 
   const handleToggleRestaurantStatus = async (restaurantId: string) => {
@@ -1821,6 +1991,7 @@ function SmartMenuShell() {
     username: string;
     password: string;
     restaurantId: string;
+    role?: 'restaurateur' | 'serveur';
   }): Promise<boolean | { ok: boolean; error?: string }> => {
     try {
       assertAuthorized(canManageAccounts(currentProUserRef.current));
@@ -1838,13 +2009,16 @@ function SmartMenuShell() {
         const created = await sb.createOwnerAccountInSupabase(payload);
         sb.invalidateSupabaseCatalogCache();
         const currentUsers = usersRef.current;
-        const nextRestaurants = restaurantsRef.current.map((r) => {
-          if (r.id !== payload.restaurantId) return r;
-          const activeOwnerExists = Boolean(
-            r.ownerId && currentUsers.some((u) => u.id === r.ownerId && u.isActive)
-          );
-          return !r.ownerId || !activeOwnerExists ? { ...r, ownerId: created.id } : r;
-        });
+        const nextRestaurants =
+          created.role === 'restaurateur'
+            ? restaurantsRef.current.map((r) => {
+                if (r.id !== payload.restaurantId) return r;
+                const activeOwnerExists = Boolean(
+                  r.ownerId && currentUsers.some((u) => u.id === r.ownerId && u.isActive)
+                );
+                return !r.ownerId || !activeOwnerExists ? { ...r, ownerId: created.id } : r;
+              })
+            : restaurantsRef.current;
         const nextUsers = [...currentUsers.filter((u) => u.id !== created.id), created];
         await persistLocal(
           'create_owner',
@@ -2220,6 +2394,8 @@ function SmartMenuShell() {
             users,
             true
           );
+          const brandName = restaurants.find((r) => r.id === saved.restaurantId)?.name;
+          scheduleEntityTranslation({ menuItem: saved, brandName });
           return;
         } catch {
           // Queue offline mutation below instead of discarding user edits
@@ -2251,6 +2427,8 @@ function SmartMenuShell() {
     }
 
     await persistLocal(isNew ? 'add_item' : 'update_item', restaurants, categories, nextItems, users);
+    const brandName = restaurants.find((r) => r.id === item.restaurantId)?.name;
+    scheduleEntityTranslation({ menuItem: item, brandName });
   };
 
   const handleDeleteMenuItem = async (itemId: string) => {
@@ -2275,6 +2453,9 @@ function SmartMenuShell() {
           await sb.deleteMenuItemInSupabase(itemId);
           sb.invalidateSupabaseCatalogCache();
           await persistLocal('delete_item', restaurants, categories, nextItems, users, true);
+          if (target) {
+            void removeEntityTranslations('menu_item', itemId, target.restaurantId);
+          }
           return;
         } catch {
           // Queue offline delete below
@@ -2299,6 +2480,9 @@ function SmartMenuShell() {
     }
 
     await persistLocal('delete_item', restaurants, categories, nextItems, users);
+    if (target) {
+      void removeEntityTranslations('menu_item', itemId, target.restaurantId);
+    }
   };
 
   const handleToggleAvailability = async (itemId: string) => {
@@ -2372,6 +2556,10 @@ function SmartMenuShell() {
           const saved = await sb.insertCategoryInSupabase(category);
           sb.invalidateSupabaseCatalogCache();
           await persistLocal('add_category', restaurants, [...categories, saved], menuItems, users, true);
+          const brandName = saved.restaurantId
+            ? restaurants.find((r) => r.id === saved.restaurantId)?.name
+            : undefined;
+          scheduleEntityTranslation({ category: saved, brandName });
           return;
         } catch {
           // Queue offline category insert below
@@ -2389,6 +2577,10 @@ function SmartMenuShell() {
     }
 
     await persistLocal('add_category', restaurants, nextCategories, menuItems, users);
+    const brandName = category.restaurantId
+      ? restaurants.find((r) => r.id === category.restaurantId)?.name
+      : undefined;
+    scheduleEntityTranslation({ category, brandName });
   };
 
   const handleUpdateCategory = async (category: Category) => {
@@ -2424,6 +2616,10 @@ function SmartMenuShell() {
             users,
             true
           );
+          const brandName = saved.restaurantId
+            ? restaurants.find((r) => r.id === saved.restaurantId)?.name
+            : undefined;
+          scheduleEntityTranslation({ category: saved, brandName });
           return;
         } catch {
           // Queue offline category update below
@@ -2441,6 +2637,10 @@ function SmartMenuShell() {
     }
 
     await persistLocal('update_category', restaurants, nextCategories, menuItems, users);
+    const brandName = category.restaurantId
+      ? restaurants.find((r) => r.id === category.restaurantId)?.name
+      : undefined;
+    scheduleEntityTranslation({ category, brandName });
   };
 
   const handleDeleteCategory = async (categoryId: string) => {
@@ -2468,6 +2668,9 @@ function SmartMenuShell() {
           await sb.deleteCategoryInSupabase(categoryId);
           sb.invalidateSupabaseCatalogCache();
           await persistLocal('delete_category', restaurants, nextCategories, menuItems, users, true);
+          if (existing) {
+            void removeEntityTranslations('category', categoryId, existing.restaurantId ?? null);
+          }
           return;
         } catch {
           // Queue offline category delete below
@@ -2483,6 +2686,9 @@ function SmartMenuShell() {
     }
 
     await persistLocal('delete_category', restaurants, nextCategories, menuItems, users);
+    if (existing) {
+      void removeEntityTranslations('category', categoryId, existing.restaurantId ?? null);
+    }
   };
 
   return (
@@ -2597,7 +2803,25 @@ function SmartMenuShell() {
           </div>
         </main>
       ) : activeView === 'customer' ? (
-        !displayedCustomerRestaurant ? (
+        activeTrackingOrder &&
+        (!displayedCustomerRestaurant ||
+          isOrderMessagingEnabled(displayedCustomerRestaurant)) ? (
+          <Suspense
+            fallback={
+              <main className="flex-1 flex items-center justify-center px-4 py-16 text-sm opacity-75">
+                {t.tracking.loadingTitle}
+              </main>
+            }
+          >
+            <CustomerOrderTrackingPage
+              restaurant={displayedCustomerRestaurant}
+              orderId={activeTrackingOrder.orderId}
+              trackingToken={activeTrackingOrder.trackingToken}
+              initialOrder={activeTrackingOrder.initialOrder}
+              onBackToMenu={handleBackFromTracking}
+            />
+          </Suspense>
+        ) : !displayedCustomerRestaurant ? (
           isCloudBootstrapping ? (
             <main className="flex-1" aria-busy="true">
               <div
@@ -2744,6 +2968,66 @@ function SmartMenuShell() {
           )
         ) : displayedCustomerRestaurant.isActive ? (
           <main className="flex-1">
+            {isOrderMessagingEnabled(displayedCustomerRestaurant) &&
+              savedOrderReceipt &&
+              savedOrderReceipt.lastKnownStatus !== 'served' &&
+              savedOrderReceipt.lastKnownStatus !== 'cancelled' && (
+                <div
+                  className={
+                    isCustomerLoungeTheme
+                      ? 'bg-[#263D35] text-[#F0E5D0] border-b border-[#71877D]/45 px-4 sm:px-6 py-2.5'
+                      : 'bg-[#141418] text-zinc-100 border-b border-zinc-800 px-4 sm:px-6 py-2.5'
+                  }
+                >
+                  <div className="mx-auto max-w-7xl flex flex-wrap items-center justify-between gap-2.5">
+                    <div className="flex items-center gap-2 text-xs sm:text-sm font-semibold">
+                      <Clock
+                        className={`w-4 h-4 shrink-0 ${
+                          isCustomerLoungeTheme ? 'text-[#D6C5A2]' : 'text-emerald-400'
+                        }`}
+                        aria-hidden="true"
+                      />
+                      <span>
+                        {t.tracking.resumeBannerTitle} · {t.tracking.tableBadgePrefix}{' '}
+                        {savedOrderReceipt.tableNumber}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        if (typeof window !== 'undefined') {
+                          const nextUrl = buildCustomerTrackingUrl(
+                            displayedCustomerRestaurant.slug || displayedCustomerRestaurant.id,
+                            savedOrderReceipt.orderId,
+                            savedOrderReceipt.trackingToken
+                          );
+                          if (nextUrl) {
+                            window.history.replaceState({}, '', nextUrl);
+                          }
+                          window.scrollTo({ top: 0, behavior: 'smooth' });
+                        }
+                        setActiveTrackingOrder({
+                          orderId: savedOrderReceipt.orderId,
+                          trackingToken: savedOrderReceipt.trackingToken,
+                        });
+                      }}
+                      style={
+                        isCustomerLoungeTheme
+                          ? undefined
+                          : { backgroundColor: displayedCustomerRestaurant.primaryColor || '#DC2626' }
+                      }
+                      className={
+                        isCustomerLoungeTheme
+                          ? 'inline-flex items-center gap-1.5 min-h-[34px] px-3.5 rounded-lg bg-[#F0E5D0] hover:bg-[#E6D7B8] text-xs font-bold text-[#263D35] cursor-pointer'
+                          : 'inline-flex items-center gap-1.5 min-h-[34px] px-3.5 rounded-lg text-xs font-bold text-white hover:opacity-90 cursor-pointer'
+                      }
+                    >
+                      {t.tracking.resumeBannerCta}
+                    </button>
+                  </div>
+                </div>
+              )}
+
             <HeroSection
               restaurant={displayedCustomerRestaurant}
               dishCount={restaurantDishes.length}
@@ -2869,6 +3153,7 @@ function SmartMenuShell() {
             localServerActive={localServerActive}
             localAuthRequired={localAuthRequired}
             onAuthUserChange={handleAuthUserChange}
+            onTranslationsUpdated={handleTranslationsUpdated}
             onLocalAuthSuccess={async () => {
               setLocalAuthRequired(false);
               const outbox = await loadOutbox();
@@ -2907,7 +3192,10 @@ function SmartMenuShell() {
       />
 
       {/* Compact Floating Cart Button on Customer View */}
-      {activeView === 'customer' && activeRestaurant && activeRestaurant.isActive && (
+      {activeView === 'customer' &&
+        !activeTrackingOrder &&
+        activeRestaurant &&
+        activeRestaurant.isActive && (
         <button
           type="button"
           onClick={() => setCartOpen(true)}
@@ -2918,8 +3206,8 @@ function SmartMenuShell() {
           }
           className={
             isCustomerLoungeTheme
-              ? 'fixed bottom-4 right-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] border border-[#71877D]/60 text-[#F0E5D0] shadow-2xl transition cursor-pointer print:hidden'
-              : 'fixed bottom-4 right-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl text-white shadow-2xl hover:brightness-110 transition cursor-pointer print:hidden'
+              ? 'fixed bottom-4 end-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] border border-[#71877D]/60 text-[#F0E5D0] shadow-2xl transition cursor-pointer print:hidden'
+              : 'fixed bottom-4 end-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl text-white shadow-2xl hover:brightness-110 transition cursor-pointer print:hidden'
           }
         >
           <ShoppingBag className="w-4 h-4 shrink-0" aria-hidden="true" />
@@ -2929,6 +3217,7 @@ function SmartMenuShell() {
           </span>
           {cartCount > 0 && (
             <span
+              dir="ltr"
               className={`font-mono text-xs px-2 py-0.5 rounded-md tabular-nums ${
                 isCustomerLoungeTheme ? 'bg-[#D6C5A2]/25 text-[#F0E5D0]' : 'bg-black/30'
               }`}
@@ -2954,6 +3243,9 @@ function SmartMenuShell() {
             restaurant={activeRestaurant}
             isOpen={cartOpen}
             onClose={() => setCartOpen(false)}
+            onOrderPlaced={
+              isOrderMessagingEnabled(activeRestaurant) ? handleOpenOrderTracking : undefined
+            }
           />
         )}
 

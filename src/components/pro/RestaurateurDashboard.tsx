@@ -1,5 +1,6 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import {
+  BarChart3,
   BellRing,
   Check,
   Copy,
@@ -7,6 +8,7 @@ import {
   ExternalLink,
   Globe,
   Info,
+  MessageSquare,
   Printer,
   QrCode,
   Save,
@@ -33,9 +35,11 @@ import {
   readStoredDualQrSettings,
   WifiSecurityMode,
 } from '../../utils/dualQr';
-import { isOrderMessagingEnabled } from '../../utils/restaurantTheme';
+import { isOrderMessagingEnabled, isTiptopLoungeTheme } from '../../utils/restaurantTheme';
+import { computeRestaurantSalesAnalytics } from '../../utils/salesAnalytics';
 import { ProductManager } from './ProductManager';
 import { RestaurateurMessagingBox } from './RestaurateurMessagingBox';
+import { RestaurateurSalesDashboard } from './RestaurateurSalesDashboard';
 
 interface RestaurateurDashboardProps {
   restaurant: Restaurant;
@@ -76,7 +80,7 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
   onOpenQr,
   onOpenCustomerMenu,
 }) => {
-  const { t, formatFC } = useLanguage();
+  const { language, t, formatFC } = useLanguage();
   const { showToast } = useToast();
 
   const [tab, setTab] = useState<'products' | 'qr'>(() => readStoredDashboardTab());
@@ -87,14 +91,23 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
   const [lanBaseUrl, setLanBaseUrl] = useState<string | null>(null);
   const [localServerActive, setLocalServerActive] = useState(false);
   const [savingConfig, setSavingConfig] = useState(false);
-  const [messagingOpen, setMessagingOpen] = useState(false);
+  const [activeBottomPanel, setActiveBottomPanel] = useState<'messaging' | 'sales' | null>(null);
 
   const messagingEnabled = isOrderMessagingEnabled(restaurant);
+  const isTiptop = isTiptopLoungeTheme(restaurant);
   const ordersState = useRestaurantOrders({
     restaurantId: restaurant.id,
     restaurantName: restaurant.name,
     enabled: messagingEnabled,
   });
+
+  const quickSalesSummary = useMemo(
+    () =>
+      messagingEnabled
+        ? computeRestaurantSalesAnalytics(ordersState.orders, language)
+        : null,
+    [language, messagingEnabled, ordersState.orders]
+  );
 
   const [settings, setSettings] = useState<DualQrSettings>(() =>
     readStoredDualQrSettings(restaurant.id)
@@ -102,7 +115,7 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
 
   useEffect(() => {
     setSettings(readStoredDualQrSettings(restaurant.id));
-    setMessagingOpen(false);
+    setActiveBottomPanel(null);
   }, [restaurant.id]);
 
   useEffect(() => {
@@ -344,11 +357,11 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
               onClick={() => {
                 void ordersState.unlockAudioOnly();
                 setTab('products');
-                setMessagingOpen(true);
+                setActiveBottomPanel('messaging');
                 ordersState.dismissBanner();
                 window.setTimeout(() => {
                   document
-                    .getElementById('restaurateur-messaging-box')
+                    .getElementById('restaurateur-bottom-cards')
                     ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
                 }, 60);
               }}
@@ -411,28 +424,146 @@ export const RestaurateurDashboard: React.FC<RestaurateurDashboardProps> = ({
           />
 
           {messagingEnabled && (
-            <RestaurateurMessagingBox
-              orders={ordersState.orders}
-              unreadCount={ordersState.unreadCount}
-              loading={ordersState.loading}
-              refreshing={ordersState.refreshing}
-              error={ordersState.error}
-              updatingOrderIds={ordersState.updatingOrderIds}
-              markingAllRead={ordersState.markingAllRead}
-              soundStatus={ordersState.soundStatus}
-              notifStatus={ordersState.notifStatus}
-              isOpen={messagingOpen}
-              onToggleOpen={() => {
-                void ordersState.unlockAudioOnly();
-                setMessagingOpen((prev) => !prev);
-              }}
-              onRefresh={() => void ordersState.refreshOrders({ manual: true, notifyNew: true })}
-              onEnableAlerts={() => void ordersState.enableAlerts()}
-              onToggleOrderRead={(orderId, nextRead) =>
-                void ordersState.toggleOrderRead(orderId, nextRead)
-              }
-              onMarkAllRead={() => void ordersState.markAllOrdersRead()}
-            />
+            <div id="restaurateur-bottom-cards" className="space-y-4 pt-2">
+              {/* Two Side-by-Side Large Cards: MESSAGERIE (left) & TABLEAU DE BORD DES VENTES (right) */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4 items-stretch">
+                {/* Left Card: MESSAGERIE */}
+                <button
+                  type="button"
+                  aria-expanded={activeBottomPanel === 'messaging'}
+                  onClick={() => {
+                    void ordersState.unlockAudioOnly();
+                    setActiveBottomPanel((prev) =>
+                      prev === 'messaging' ? null : 'messaging'
+                    );
+                  }}
+                  className={`rounded-2xl border p-5 sm:p-6 flex items-center gap-4 text-left cursor-pointer transition-colors ${
+                    activeBottomPanel === 'messaging'
+                      ? isTiptop
+                        ? 'bg-[#1B2D26] border-[#D6C5A2]/70'
+                        : 'bg-[#1B1618] border-red-500/70'
+                      : isTiptop
+                        ? 'bg-[#141F1B] border-[#71877D]/45 hover:border-[#D6C5A2]/60'
+                        : 'bg-[#141418] border-zinc-800 hover:border-red-500/50'
+                  }`}
+                >
+                  <div
+                    className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border ${
+                      isTiptop
+                        ? 'bg-[#263D35] border-[#71877D]/60 text-[#F0E5D0]'
+                        : 'bg-zinc-900 border-zinc-700 text-red-400'
+                    }`}
+                  >
+                    <MessageSquare className="w-6 h-6" aria-hidden="true" />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center gap-2.5">
+                      <span className="font-display text-xl sm:text-2xl font-bold tracking-wide text-white">
+                        {t.pro.messagingTitle}
+                      </span>
+
+                      {ordersState.unreadCount > 0 ? (
+                        <span
+                          aria-label={`${ordersState.unreadCount} ${t.pro.messagingUnreadSuffix}`}
+                          className="inline-flex items-center gap-1.5 rounded-full bg-red-600 px-2.5 py-0.5 text-xs font-extrabold text-white tabular-nums"
+                        >
+                          <span className="w-2 h-2 rounded-full bg-white" aria-hidden="true" />
+                          <span>{ordersState.unreadCount}</span>
+                        </span>
+                      ) : (
+                        <span className="inline-flex items-center rounded-full bg-zinc-900 border border-zinc-700 px-2.5 py-0.5 text-xs font-semibold text-zinc-400 tabular-nums">
+                          0
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs sm:text-sm text-zinc-400 mt-1 truncate">
+                      {t.pro.messagingSubtitle}
+                    </p>
+                  </div>
+                </button>
+
+                {/* Right Card: TABLEAU DE BORD DES VENTES */}
+                <button
+                  type="button"
+                  aria-expanded={activeBottomPanel === 'sales'}
+                  onClick={() =>
+                    setActiveBottomPanel((prev) => (prev === 'sales' ? null : 'sales'))
+                  }
+                  className={`rounded-2xl border p-5 sm:p-6 flex items-center gap-4 text-left cursor-pointer transition-colors ${
+                    activeBottomPanel === 'sales'
+                      ? isTiptop
+                        ? 'bg-[#1B2D26] border-[#D6C5A2]/70'
+                        : 'bg-[#1A1614] border-orange-500/70'
+                      : isTiptop
+                        ? 'bg-[#141F1B] border-[#71877D]/45 hover:border-[#D6C5A2]/60'
+                        : 'bg-[#141418] border-zinc-800 hover:border-orange-500/50'
+                  }`}
+                >
+                  <div
+                    className={`w-12 h-12 rounded-xl flex items-center justify-center shrink-0 border ${
+                      isTiptop
+                        ? 'bg-[#263D35] border-[#71877D]/60 text-[#D6C5A2]'
+                        : 'bg-zinc-900 border-zinc-700 text-orange-400'
+                    }`}
+                  >
+                    <BarChart3 className="w-6 h-6" aria-hidden="true" />
+                  </div>
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <span className="font-display text-xl sm:text-2xl font-bold tracking-wide text-white">
+                        {t.pro.salesDashboardTitle}
+                      </span>
+                    </div>
+                    <p className="text-xs sm:text-sm text-zinc-400 mt-1 tabular-nums truncate">
+                      {quickSalesSummary
+                        ? `${t.pro.salesKpiTodayRevenue} : ${formatFC(quickSalesSummary.todayRevenueFc)} · ${quickSalesSummary.inProgressCount} ${t.pro.salesKpiInProgress.toLowerCase()}`
+                        : t.pro.salesDashboardSubtitle}
+                    </p>
+                  </div>
+                </button>
+              </div>
+
+              {activeBottomPanel === 'messaging' && (
+                <RestaurateurMessagingBox
+                  restaurant={restaurant}
+                  orders={ordersState.orders}
+                  unreadCount={ordersState.unreadCount}
+                  loading={ordersState.loading}
+                  refreshing={ordersState.refreshing}
+                  error={ordersState.error}
+                  updatingOrderIds={ordersState.updatingOrderIds}
+                  markingAllRead={ordersState.markingAllRead}
+                  soundStatus={ordersState.soundStatus}
+                  notifStatus={ordersState.notifStatus}
+                  onRefresh={() =>
+                    void ordersState.refreshOrders({ manual: true, notifyNew: true })
+                  }
+                  onEnableAlerts={() => void ordersState.enableAlerts()}
+                  onToggleOrderRead={(orderId, nextRead) =>
+                    void ordersState.toggleOrderRead(orderId, nextRead)
+                  }
+                  onUpdateOrderStatus={(orderId, nextStatus) =>
+                    void ordersState.updateOrderStatus(orderId, nextStatus)
+                  }
+                  onMarkAllRead={() => void ordersState.markAllOrdersRead()}
+                />
+              )}
+
+              {activeBottomPanel === 'sales' && (
+                <RestaurateurSalesDashboard
+                  restaurant={restaurant}
+                  orders={ordersState.orders}
+                  loading={ordersState.loading}
+                  refreshing={ordersState.refreshing}
+                  error={ordersState.error}
+                  onRefresh={() =>
+                    void ordersState.refreshOrders({ manual: true, notifyNew: true })
+                  }
+                />
+              )}
+            </div>
           )}
         </div>
       )}

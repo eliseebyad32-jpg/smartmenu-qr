@@ -281,7 +281,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
             type="button"
             onClick={onClose}
             aria-label={t.menu.close}
-            className="min-h-[44px] min-w-[44px] -mt-1 -mr-1 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
+            className="min-h-[44px] min-w-[44px] -mt-1 -me-1 flex items-center justify-center rounded-lg text-zinc-400 hover:text-white hover:bg-zinc-800 transition-colors cursor-pointer shrink-0"
           >
             <X className="w-5 h-5" />
           </button>
@@ -325,7 +325,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
               </p>
               {tableLabel.trim() && (
                 <p className="text-xs font-semibold uppercase tracking-wider text-red-600 mt-0.5">
-                  Table {tableLabel.trim()}
+                  {t.cart.tableLabelShort} {tableLabel.trim()}
                 </p>
               )}
               <div className="my-3 flex justify-center">
@@ -594,7 +594,7 @@ export const QRCodeModal: React.FC<QRCodeModalProps> = ({
         )}
 
         {/* Windows 11 Captive Portal Honest Technical Note */}
-        <div className="mt-4 rounded-xl bg-zinc-900/60 border border-zinc-800 p-3.5 flex items-start gap-2.5 text-left print:hidden">
+        <div className="mt-4 rounded-xl bg-zinc-900/60 border border-zinc-800 p-3.5 flex items-start gap-2.5 text-start print:hidden">
           <Info className="w-4 h-4 text-orange-400 shrink-0 mt-0.5" aria-hidden="true" />
           <div className="space-y-1">
             <p className="text-xs font-semibold text-zinc-200">{t.qr.captiveNoteTitle}</p>

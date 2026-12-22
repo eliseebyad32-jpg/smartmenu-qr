@@ -17,6 +17,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useToast } from '../context/ToastContext';
 import { placeTableOrderInSupabase } from '../services/supabaseData';
 import { Restaurant, RestaurantOrder } from '../types/menu';
+import { saveCustomerOrderReceipt } from '../utils/customerOrderStorage';
 import { isOrderMessagingEnabled, isTiptopLoungeTheme } from '../utils/restaurantTheme';
 import { CulinaryImage } from './CulinaryImage';
 
@@ -24,14 +25,16 @@ interface CartDrawerProps {
   restaurant: Restaurant;
   isOpen: boolean;
   onClose: () => void;
+  onOrderPlaced?: (order: RestaurantOrder) => void;
 }
 
 export const CartDrawer: React.FC<CartDrawerProps> = ({
   restaurant,
   isOpen,
   onClose,
+  onOrderPlaced,
 }) => {
-  const { t, pick, formatFC } = useLanguage();
+  const { t, pickField, formatFC } = useLanguage();
   const {
     getCart,
     updateQuantity,
@@ -68,7 +71,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       '--------------------------------',
       ...items.map((c) => {
         const noteStr = c.note ? ` [${c.note}]` : '';
-        return `${c.quantity}x ${pick(c.item.name)} — ${formatFC(c.item.priceFC * c.quantity)}${noteStr}`;
+        return `${c.quantity}x ${pickField('menu_item', c.item.id, 'name', c.item.name, c.item.restaurantId)} — ${formatFC(c.item.priceFC * c.quantity)}${noteStr}`;
       }),
       '--------------------------------',
       `${t.cart.totalLabel}: ${formatFC(totalFC)}`,
@@ -113,9 +116,25 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           note: c.note,
         })),
       });
-      setSubmittedOrder(placed);
+      if (placed.trackingToken) {
+        saveCustomerOrderReceipt({
+          orderId: placed.id,
+          trackingToken: placed.trackingToken,
+          restaurantId: restaurant.id,
+          restaurantSlug: restaurant.slug || restaurant.id,
+          tableNumber: placed.tableNumber,
+          totalFc: placed.totalFc,
+          lastKnownStatus: placed.status,
+          createdAt: placed.createdAt,
+        });
+      }
       clearCart(restaurant.id);
-      showToast(`${t.cart.orderSentTitle} (Table ${placed.tableNumber})`);
+      showToast(`${t.cart.orderSentTitle} (${t.cart.tableLabelShort} ${placed.tableNumber})`);
+      if (placed.trackingToken && onOrderPlaced) {
+        onOrderPlaced(placed);
+      } else {
+        setSubmittedOrder(placed);
+      }
     } catch (err) {
       const msg =
         err instanceof Error && err.message ? err.message : t.toast.supabaseError;
@@ -138,8 +157,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         onClick={(e) => e.stopPropagation()}
         className={
           loungeTheme
-            ? 'w-full max-w-md bg-[#F0E5D0] border-l border-[#71877D]/55 h-full flex flex-col shadow-2xl'
-            : 'w-full max-w-md bg-[#111115] border-l border-zinc-800 h-full flex flex-col shadow-2xl'
+            ? 'w-full max-w-md bg-[#F0E5D0] border-s border-[#71877D]/55 h-full flex flex-col shadow-2xl'
+            : 'w-full max-w-md bg-[#111115] border-s border-zinc-800 h-full flex flex-col shadow-2xl'
         }
       >
         {/* Header */}
@@ -213,8 +232,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
               <div
                 className={
                   loungeTheme
-                    ? 'rounded-xl bg-[#F0E5D0] border border-[#71877D]/45 p-4 text-left space-y-2'
-                    : 'rounded-xl bg-zinc-900 border border-zinc-800 p-4 text-left space-y-2'
+                    ? 'rounded-xl bg-[#F0E5D0] border border-[#71877D]/45 p-4 text-start space-y-2'
+                    : 'rounded-xl bg-zinc-900 border border-zinc-800 p-4 text-start space-y-2'
                 }
               >
                 <p
@@ -222,7 +241,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                     loungeTheme ? 'text-[#263D35]' : 'text-orange-400'
                   }`}
                 >
-                  {t.pro.messagingOrderPrefix} {submittedOrder.tableNumber}
+                  {t.tracking.tableBadgePrefix} {submittedOrder.tableNumber}
                 </p>
                 <ul className="space-y-1 text-xs">
                   {submittedOrder.items.map((line, idx) => (
@@ -233,9 +252,9 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       }`}
                     >
                       <span>
-                        {line.quantity} × {pick(line.name)}
+                        {line.quantity} × {pickField('menu_item', line.itemId, 'name', line.name, restaurant.id)}
                       </span>
-                      <span className="font-mono tabular-nums">
+                      <span dir="ltr" className="font-mono tabular-nums">
                         {formatFC(line.lineTotalFc)}
                       </span>
                     </li>
@@ -248,25 +267,39 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       : 'border-zinc-800 text-white'
                   }`}
                 >
-                  <span>{t.pro.messagingTotalLabel}</span>
-                  <span className="font-mono tabular-nums">
+                  <span>{t.tracking.totalLabel}</span>
+                  <span dir="ltr" className="font-mono tabular-nums">
                     {formatFC(submittedOrder.totalFc)}
                   </span>
                 </div>
               </div>
 
+              {submittedOrder.trackingToken && onOrderPlaced && (
+                <button
+                  type="button"
+                  onClick={() => onOrderPlaced(submittedOrder)}
+                  style={
+                    loungeTheme
+                      ? undefined
+                      : { backgroundColor: restaurant.primaryColor || '#DC2626' }
+                  }
+                  className={
+                    loungeTheme
+                      ? 'w-full min-h-[44px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] text-sm font-semibold text-[#F0E5D0] cursor-pointer'
+                      : 'w-full min-h-[44px] px-4 rounded-xl text-sm font-semibold text-white hover:opacity-90 cursor-pointer'
+                  }
+                >
+                  {t.cart.trackOrderBtn}
+                </button>
+              )}
+
               <button
                 type="button"
                 onClick={() => setSubmittedOrder(null)}
-                style={
-                  loungeTheme
-                    ? undefined
-                    : { backgroundColor: restaurant.primaryColor || '#DC2626' }
-                }
                 className={
                   loungeTheme
-                    ? 'w-full min-h-[44px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] text-sm font-semibold text-[#F0E5D0] cursor-pointer'
-                    : 'w-full min-h-[44px] px-4 rounded-xl text-sm font-semibold text-white hover:opacity-90 cursor-pointer'
+                    ? 'w-full min-h-[44px] px-4 rounded-xl bg-[#F0E5D0] hover:bg-[#D6C5A2] border border-[#71877D]/55 text-sm font-semibold text-[#263D35] cursor-pointer'
+                    : 'w-full min-h-[44px] px-4 rounded-xl bg-zinc-900 hover:bg-zinc-800 border border-zinc-700 text-sm font-semibold text-zinc-200 cursor-pointer'
                 }
               >
                 {t.cart.orderNewBtn}
@@ -311,7 +344,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       >
                         <CulinaryImage
                           src={item.image}
-                          alt={pick(item.name)}
+                          alt={pickField('menu_item', item.id, 'name', item.name, item.restaurantId)}
                           variant="thumb"
                           width={64}
                           height={48}
@@ -325,7 +358,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                               loungeTheme ? 'text-[#263D35]' : 'text-white'
                             }`}
                           >
-                            {pick(item.name)}
+                            {pickField('menu_item', item.id, 'name', item.name, item.restaurantId)}
                           </h3>
                           <button
                             type="button"
@@ -341,7 +374,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                           </button>
                         </div>
                         <p
-                          className={`mt-1 font-mono text-xs font-semibold tabular-nums ${
+                          dir="ltr"
+                          className={`mt-1 font-mono text-xs font-semibold tabular-nums text-start ${
                             loungeTheme ? 'text-[#263D35]' : 'text-orange-400'
                           }`}
                         >
@@ -361,10 +395,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => updateQuantity(restaurant.id, item.id, -1)}
-                          aria-label="Diminuer la quantité"
+                          aria-label={t.cart.decreaseQty}
                           className={`min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer ${
                             loungeTheme
-                              ? 'text-[#263D35] hover:bg-[#D6C5A2]/50 rounded-l-lg'
+                              ? 'text-[#263D35] hover:bg-[#D6C5A2]/50 rounded-s-lg'
                               : 'text-zinc-300 hover:text-white'
                           }`}
                         >
@@ -380,10 +414,10 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         <button
                           type="button"
                           onClick={() => updateQuantity(restaurant.id, item.id, 1)}
-                          aria-label="Augmenter la quantité"
+                          aria-label={t.cart.increaseQty}
                           className={`min-h-[38px] min-w-[38px] flex items-center justify-center cursor-pointer ${
                             loungeTheme
-                              ? 'text-[#263D35] hover:bg-[#D6C5A2]/50 rounded-r-lg'
+                              ? 'text-[#263D35] hover:bg-[#D6C5A2]/50 rounded-e-lg'
                               : 'text-zinc-300 hover:text-white'
                           }`}
                         >
@@ -511,6 +545,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                 {t.cart.totalLabel}
               </span>
               <span
+                dir="ltr"
                 className={`font-mono text-2xl font-bold tabular-nums ${
                   loungeTheme ? 'text-[#263D35]' : 'text-orange-400'
                 }`}

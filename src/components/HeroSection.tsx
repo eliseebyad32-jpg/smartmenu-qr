@@ -22,7 +22,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   onExploreMenu,
   onOpenQr,
 }) => {
-  const { t, pick, language } = useLanguage();
+  const { t, pickField } = useLanguage();
   const loungeTheme = isTiptopLoungeTheme(restaurant);
   const primary = restaurant.primaryColor || '#DC2626';
   const secondary = restaurant.secondaryColor || '#F97316';
@@ -51,8 +51,8 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
             aria-hidden="true"
             className={
               loungeTheme
-                ? 'absolute inset-0 bg-gradient-to-r from-[#172621]/92 via-[#263D35]/62 to-[#172621]/20 pointer-events-none'
-                : 'absolute inset-0 bg-gradient-to-r from-[#09090B]/90 via-[#09090B]/50 to-[#09090B]/15 pointer-events-none'
+                ? 'absolute inset-0 bg-gradient-to-r rtl:bg-gradient-to-l from-[#172621]/92 via-[#263D35]/62 to-[#172621]/20 pointer-events-none'
+                : 'absolute inset-0 bg-gradient-to-r rtl:bg-gradient-to-l from-[#09090B]/90 via-[#09090B]/50 to-[#09090B]/15 pointer-events-none'
             }
           />
           <div
@@ -104,7 +104,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 loungeTheme ? 'text-[#D6C5A2]' : ''
               }`}
             >
-              {pick(restaurant.demoDisclaimer)}
+              {pickField('restaurant', restaurant.id, 'demo_disclaimer', restaurant.demoDisclaimer, restaurant.id)}
             </p>
 
             <h1
@@ -122,7 +122,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 loungeTheme ? 'text-[#D6C5A2]' : 'text-zinc-100'
               }`}
             >
-              {pick(restaurant.tagline)}
+              {pickField('restaurant', restaurant.id, 'tagline', restaurant.tagline, restaurant.id)}
             </p>
 
             <p
@@ -130,7 +130,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 loungeTheme ? 'text-[#F0E5D0]/95' : 'text-zinc-300'
               }`}
             >
-              {pick(restaurant.description)}
+              {pickField('restaurant', restaurant.id, 'description', restaurant.description, restaurant.id)}
             </p>
 
             <div className="mt-8 flex flex-wrap items-center gap-3.5">
@@ -184,13 +184,13 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
               ) : (
                 <>
                   <span>
-                    {categoryCount} {language === 'fr' ? 'catégories' : 'categories'}
+                    {categoryCount} {t.hero.statCategories}
                   </span>
                   <span aria-hidden="true" className={loungeTheme ? 'text-[#71877D]' : 'text-zinc-600'}>
                     ·
                   </span>
                   <span>
-                    {dishCount} {language === 'fr' ? 'produits' : 'dishes'}
+                    {dishCount} {t.hero.statDishes}
                   </span>
                 </>
               )}
@@ -202,7 +202,7 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
                 ·
               </span>
               <span>
-                {restaurant.city}, {pick(restaurant.country)}
+                {restaurant.city}, {pickField('restaurant', restaurant.id, 'country', restaurant.country, restaurant.id)}
               </span>
             </div>
           </div>

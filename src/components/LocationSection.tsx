@@ -19,7 +19,7 @@ export const LocationSection: React.FC<LocationSectionProps> = ({
   onSyncNow,
   onOpenQr,
 }) => {
-  const { t, pick, language } = useLanguage();
+  const { t, pickField } = useLanguage();
   const loungeTheme = isTiptopLoungeTheme(restaurant);
   const isDemoVenue =
     restaurant.id === 'rocomamas-lubumbashi' ||
@@ -50,7 +50,9 @@ export const LocationSection: React.FC<LocationSectionProps> = ({
                   loungeTheme ? 'text-[#263D35]' : 'text-orange-400'
                 }`}
               >
-                {isDemoVenue ? t.location.eyebrow : `${restaurant.city}, ${pick(restaurant.country)}`}
+                {isDemoVenue
+                  ? t.location.eyebrow
+                  : `${restaurant.city}, ${pickField('restaurant', restaurant.id, 'country', restaurant.country, restaurant.id)}`}
               </p>
               <h2
                 style={{ textWrap: 'balance' }}
@@ -65,7 +67,9 @@ export const LocationSection: React.FC<LocationSectionProps> = ({
                   loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'
                 }`}
               >
-                {isDemoVenue ? t.location.subtitle : pick(restaurant.description)}
+                {isDemoVenue
+                  ? t.location.subtitle
+                  : pickField('restaurant', restaurant.id, 'description', restaurant.description, restaurant.id)}
               </p>
 
               <div className="mt-8 space-y-5">
@@ -82,18 +86,14 @@ export const LocationSection: React.FC<LocationSectionProps> = ({
                         loungeTheme ? 'text-[#543D2E]' : 'text-zinc-400'
                       }`}
                     >
-                      {isDemoVenue
-                        ? t.location.addressLabel
-                        : language === 'fr'
-                        ? 'Adresse'
-                        : 'Address'}
+                      {isDemoVenue ? t.location.addressLabel : t.location.addressPlain}
                     </p>
                     <p
                       className={`mt-0.5 text-sm sm:text-base font-medium ${
                         loungeTheme ? 'text-[#263D35]' : 'text-zinc-100'
                       }`}
                     >
-                      {pick(restaurant.address)}
+                      {pickField('restaurant', restaurant.id, 'address', restaurant.address, restaurant.id)}
                     </p>
                   </div>
                 </div>
@@ -118,7 +118,7 @@ export const LocationSection: React.FC<LocationSectionProps> = ({
                         loungeTheme ? 'text-[#263D35]' : 'text-zinc-100'
                       }`}
                     >
-                      {pick(restaurant.hours)}
+                      {pickField('restaurant', restaurant.id, 'hours', restaurant.hours, restaurant.id)}
                     </p>
                   </div>
                 </div>
@@ -137,14 +137,11 @@ export const LocationSection: React.FC<LocationSectionProps> = ({
                           loungeTheme ? 'text-[#543D2E]' : 'text-zinc-400'
                         }`}
                       >
-                        {isDemoVenue
-                          ? t.location.phoneLabel
-                          : language === 'fr'
-                          ? 'Téléphone'
-                          : 'Phone'}
+                        {isDemoVenue ? t.location.phoneLabel : t.location.phonePlain}
                       </p>
                       <p
-                        className={`mt-0.5 font-mono text-sm sm:text-base tabular-nums ${
+                        dir="ltr"
+                        className={`mt-0.5 font-mono text-sm sm:text-base tabular-nums text-start ${
                           loungeTheme ? 'text-[#263D35]' : 'text-zinc-100'
                         }`}
                       >
@@ -277,7 +274,7 @@ export const LocationSection: React.FC<LocationSectionProps> = ({
               <p className="mt-1">
                 {restaurant.id === 'rocomamas-lubumbashi'
                   ? t.footer.disclaimerBody
-                  : pick(restaurant.demoDisclaimer) || t.footer.genericDisclaimerBody}
+                  : pickField('restaurant', restaurant.id, 'demo_disclaimer', restaurant.demoDisclaimer, restaurant.id) || t.footer.genericDisclaimerBody}
               </p>
             </div>
           </div>

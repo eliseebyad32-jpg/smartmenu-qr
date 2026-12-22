@@ -109,6 +109,7 @@ interface AdminDashboardProps {
     username: string;
     password: string;
     restaurantId: string;
+    role?: 'restaurateur' | 'serveur';
   }) => Promise<boolean | { ok: boolean; error?: string }> | boolean | void;
   onUpdateOwnerProfile: (payload: {
     userId: string;
@@ -166,8 +167,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [oUsername, setOUsername] = useState('');
   const [oPass, setOPass] = useState('');
 
-  // Add Owner Account form state
+  // Add Owner / Serveur Account form state
   const [showAddOwner, setShowAddOwner] = useState(false);
+  const [newOwnerRole, setNewOwnerRole] = useState<'restaurateur' | 'serveur'>('restaurateur');
   const [newOwnerName, setNewOwnerName] = useState('');
   const [newOwnerEmail, setNewOwnerEmail] = useState('');
   const [newOwnerUsername, setNewOwnerUsername] = useState('');
@@ -205,6 +207,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const activeRestaurantsCount = restaurants.filter((r) => r.isActive).length;
   const suspendedRestaurantsCount = restaurants.length - activeRestaurantsCount;
   const ownerAccounts = users.filter((u) => u.role === 'restaurateur');
+  const managedAccounts = users.filter(
+    (u) => u.role === 'restaurateur' || u.role === 'serveur'
+  );
   const unassignedRestaurants = restaurants.filter(
     (r) => !ownerAccounts.some((u) => u.assignedRestaurantId === r.id && u.isActive)
   );
@@ -269,6 +274,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const suggestedSlug = getAvailableOwnerUsername(rest);
     setTab('accounts');
     setShowAddOwner(true);
+    setNewOwnerRole('restaurateur');
     setCreateOwnerError(null);
     setNewOwnerRestId(rest.id);
     setNewOwnerName(`Gérant ${rest.name}`);
@@ -293,6 +299,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
     setCreateOwnerError(null);
+    setNewOwnerRole('restaurateur');
     setNewOwnerRestId(NEW_RESTAURANT_OPTION);
     setShowAddOwner(true);
   };
@@ -303,10 +310,20 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     if (nextRestId === NEW_RESTAURANT_OPTION) return;
     const selectedRest = restaurants.find((r) => r.id === nextRestId);
     if (!selectedRest) return;
-    if (!newOwnerName.trim() || newOwnerName.trim().startsWith('Gérant ')) {
-      setNewOwnerName(`Gérant ${selectedRest.name}`);
+    if (
+      !newOwnerName.trim() ||
+      newOwnerName.trim().startsWith('Gérant ') ||
+      newOwnerName.trim().startsWith('Serveur ')
+    ) {
+      setNewOwnerName(
+        newOwnerRole === 'serveur' ? `Serveur ${selectedRest.name}` : `Gérant ${selectedRest.name}`
+      );
     }
-    setNewOwnerUsername(getAvailableOwnerUsername(selectedRest));
+    setNewOwnerUsername(
+      newOwnerRole === 'serveur'
+        ? ensureUniqueUsername(`serveur-${selectedRest.slug || selectedRest.id}`)
+        : getAvailableOwnerUsername(selectedRest)
+    );
   };
 
   const handleCreateRest = async (e: React.FormEvent) => {
@@ -458,7 +475,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     e.preventDefault();
     if (createOwnerBusy) return;
     setCreateOwnerError(null);
-    const isCreatingNewVenue = newOwnerRestId === NEW_RESTAURANT_OPTION;
+    const isCreatingNewVenue =
+      newOwnerRole === 'restaurateur' && newOwnerRestId === NEW_RESTAURANT_OPTION;
     const trimmedRestName = newOwnerRestName.trim();
     const trimmedRestCity = newOwnerRestCity.trim() || 'Lubumbashi';
     const createdOwnerName = newOwnerName.trim();
@@ -467,7 +485,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
 
     if (
       !createdOwnerName ||
-      (!isCreatingNewVenue && !newOwnerRestId) ||
+      (!isCreatingNewVenue && (!newOwnerRestId || newOwnerRestId === NEW_RESTAURANT_OPTION)) ||
       (isCreatingNewVenue && !trimmedRestName)
     ) {
       setCreateOwnerError(t.toast.validationError);
@@ -475,7 +493,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
       return;
     }
 
-    if ((supabaseConfigured && !isValidEmailAddress(createdEmail)) || (createdEmail && !isValidEmailAddress(createdEmail))) {
+    const emailRequired = supabaseConfigured && newOwnerRole === 'restaurateur';
+    if ((emailRequired && !isValidEmailAddress(createdEmail)) || (createdEmail && !isValidEmailAddress(createdEmail))) {
       setCreateOwnerError(t.pro.emailRequiredForAuth);
       showToast(t.pro.emailRequiredForAuth, 'error');
       return;
@@ -495,7 +514,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
     const createdUsername = newOwnerUsername.trim()
       ? newOwnerUsername.trim().toLowerCase()
       : selectedExistingRest
-        ? getAvailableOwnerUsername(selectedExistingRest)
+        ? newOwnerRole === 'serveur'
+          ? ensureUniqueUsername(`serveur-${selectedExistingRest.slug || selectedExistingRest.id}`)
+          : getAvailableOwnerUsername(selectedExistingRest)
         : ensureUniqueUsername(deriveOwnerUsername('', createdEmail, createdOwnerName));
     if (createdUsername.length < 2) {
       setCreateOwnerError(t.toast.validationError);
@@ -527,6 +548,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             username: createdUsername,
             password: createdPassword,
             restaurantId: newOwnerRestId,
+            role: newOwnerRole,
           });
       const succeeded = typeof result === 'object' && result !== null ? result.ok : result !== false;
       const errorMsg = typeof result === 'object' && result !== null ? result.error : undefined;
@@ -1281,6 +1303,44 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               className="rounded-2xl bg-[#141418] border border-orange-500/40 p-6 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4 items-end"
             >
               <div>
+                <label className="block text-xs text-zinc-400 mb-1">{t.pro.accountTypeLabel}</label>
+                <select
+                  value={newOwnerRole}
+                  onChange={(e) => {
+                    const nextRole = e.target.value === 'serveur' ? 'serveur' : 'restaurateur';
+                    setCreateOwnerError(null);
+                    setNewOwnerRole(nextRole);
+                    const targetRest =
+                      restaurants.find((r) => r.id === newOwnerRestId) ?? restaurants[0] ?? null;
+                    if (nextRole === 'serveur' && newOwnerRestId === NEW_RESTAURANT_OPTION && targetRest) {
+                      setNewOwnerRestId(targetRest.id);
+                    }
+                    if (targetRest) {
+                      if (
+                        !newOwnerName.trim() ||
+                        newOwnerName.trim().startsWith('Gérant ') ||
+                        newOwnerName.trim().startsWith('Serveur ')
+                      ) {
+                        setNewOwnerName(
+                          nextRole === 'serveur'
+                            ? `Serveur ${targetRest.name}`
+                            : `Gérant ${targetRest.name}`
+                        );
+                      }
+                      setNewOwnerUsername(
+                        nextRole === 'serveur'
+                          ? ensureUniqueUsername(`serveur-${targetRest.slug || targetRest.id}`)
+                          : getAvailableOwnerUsername(targetRest)
+                      );
+                    }
+                  }}
+                  className="w-full min-h-[42px] px-3 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-white"
+                >
+                  <option value="restaurateur">{t.pro.roleRestaurateurLabel}</option>
+                  <option value="serveur">{t.pro.roleServeurLabel}</option>
+                </select>
+              </div>
+              <div>
                 <label className="block text-xs text-zinc-400 mb-1">{t.pro.ownerName}</label>
                 <input
                   type="text"
@@ -1296,8 +1356,8 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
               <div>
                 <label className="block text-xs text-zinc-400 mb-1">{t.pro.ownerProEmail}</label>
                 <input
-                  type={supabaseConfigured ? 'email' : 'text'}
-                  required={supabaseConfigured}
+                  type={supabaseConfigured && newOwnerRole === 'restaurateur' ? 'email' : 'text'}
+                  required={supabaseConfigured && newOwnerRole === 'restaurateur'}
                   value={newOwnerEmail}
                   onChange={(e) => {
                     setCreateOwnerError(null);
@@ -1311,7 +1371,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                 <label className="block text-xs text-zinc-400 mb-1">{t.pro.ownerEmail}</label>
                 <input
                   type="text"
-                  required={!supabaseConfigured}
+                  required={!supabaseConfigured || newOwnerRole === 'serveur'}
                   minLength={2}
                   maxLength={50}
                   value={newOwnerUsername}
@@ -1319,7 +1379,9 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     setCreateOwnerError(null);
                     setNewOwnerUsername(e.target.value);
                   }}
-                  placeholder={t.pro.ownerUsernamePlaceholder}
+                  placeholder={
+                    newOwnerRole === 'serveur' ? 'ex. serveur-tiptop' : t.pro.ownerUsernamePlaceholder
+                  }
                   className="w-full min-h-[42px] px-3 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-white"
                 />
               </div>
@@ -1367,10 +1429,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                       </option>
                     );
                   })}
-                  <option value={NEW_RESTAURANT_OPTION}>{t.pro.createNewVenueOption}</option>
+                  {newOwnerRole === 'restaurateur' && (
+                    <option value={NEW_RESTAURANT_OPTION}>{t.pro.createNewVenueOption}</option>
+                  )}
                 </select>
               </div>
-              {newOwnerRestId === NEW_RESTAURANT_OPTION && (
+              {newOwnerRole === 'restaurateur' && newOwnerRestId === NEW_RESTAURANT_OPTION && (
                 <>
                   <div>
                     <label className="block text-xs text-zinc-400 mb-1">
@@ -1433,7 +1497,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </form>
           )}
 
-          {ownerAccounts.length === 0 ? (
+          {managedAccounts.length === 0 ? (
             <div className="rounded-2xl bg-[#141418] border border-zinc-800 p-8 text-center space-y-3">
               <Users className="w-8 h-8 text-orange-400 mx-auto" aria-hidden="true" />
               <h3 className="text-base font-semibold text-white">{t.pro.noAccountsTitle}</h3>
@@ -1451,15 +1515,27 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
             </div>
           ) : (
             <div className="rounded-2xl bg-[#141418] border border-zinc-800 divide-y divide-zinc-800">
-              {ownerAccounts.map((acc) => {
+              {managedAccounts.map((acc) => {
                 const assigned = restaurants.find((r) => r.id === acc.assignedRestaurantId);
                 const isResetting = resetTargetUserId === acc.id;
                 const isEditing = editingUserId === acc.id;
+                const isServeur = acc.role === 'serveur';
                 return (
                   <div key={acc.id} className="p-4 sm:p-5 space-y-3">
                     <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
                       <div className="min-w-0">
-                        <p className="text-sm font-semibold text-white truncate">{acc.name}</p>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <p className="text-sm font-semibold text-white truncate">{acc.name}</p>
+                          <span
+                            className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wide ${
+                              isServeur
+                                ? 'bg-sky-500/15 border-sky-500/40 text-sky-300'
+                                : 'bg-orange-500/15 border-orange-500/40 text-orange-300'
+                            }`}
+                          >
+                            {isServeur ? 'Serveur' : 'Restaurateur'}
+                          </span>
+                        </div>
                         <p className="text-xs font-mono text-zinc-400 mt-0.5 truncate">
                           {acc.username}
                           {acc.email ? ` · ${acc.email}` : ''} · {assigned ? assigned.name : '—'}

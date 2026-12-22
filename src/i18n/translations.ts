@@ -1,12 +1,24 @@
+import { Language } from '../types/menu';
+import { CustomerLocaleBundle } from './customerLocaleTypes';
+import { CUSTOMER_LOCALES_A } from './customerLocalesA';
+import { CUSTOMER_LOCALES_B } from './customerLocalesB';
+
 export const UI_TRANSLATIONS = {
   fr: {
     brand: 'SMARTMENU QR',
+    languageSelector: {
+      buttonLabel: 'Choisir la langue',
+      title: 'Langue',
+      currentLabel: 'Actuelle',
+    },
     nav: {
       home: 'Accueil',
       specialties: 'Spécialités',
       menu: 'Menu',
       location: 'Adresse',
       pro: 'Espace Pro',
+      mainNavAria: 'Navigation principale',
+      menuToggleAria: 'Menu',
     },
     hero: {
       demoNotice: 'Démonstration commerciale indépendante & non officielle — Tarifs fictifs',
@@ -27,6 +39,7 @@ export const UI_TRANSLATIONS = {
       eyebrow: 'Les favoris des clients',
       title: 'Produits Populaires',
       subtitle: 'Les incontournables les plus commandés à Lubumbashi dans notre catalogue démo.',
+      subtitleVenuePrefix: 'Les incontournables les plus appréciés chez',
     },
     menu: {
       eyebrow: 'Carte numérique interactive',
@@ -50,6 +63,7 @@ export const UI_TRANSLATIONS = {
       resetFilters: 'Réinitialiser les filtres',
       ingredientsLabel: 'Ingrédients & préparation',
       priceLabel: 'Tarif indicatif (démo)',
+      priceLabelPlain: 'Prix',
       close: 'Fermer',
       currency: 'FC',
       addToCart: 'Ajouter au panier',
@@ -60,6 +74,7 @@ export const UI_TRANSLATIONS = {
         'Ce restaurant a été désactivé par l’administration de la plateforme. Son menu public n’est pas accessible actuellement.',
       loadingMenu: 'Chargement de la carte en cours...',
       loadingOfflineHint: 'Mise en cache automatique pour consultation hors ligne.',
+      categoriesAria: 'Catégories',
     },
     cart: {
       buttonLabel: 'Panier',
@@ -72,6 +87,7 @@ export const UI_TRANSLATIONS = {
       tableNumberLabel: 'Numéro de table',
       tableNumberPlaceholder: 'Ex : 05',
       tableNumberRequired: 'Veuillez saisir votre numéro de table avant de passer la commande.',
+      tableLabelShort: 'Table',
       totalLabel: 'Total estimé',
       clearCart: 'Vider le panier',
       demoWarningTitle: 'Préparation locale uniquement',
@@ -84,7 +100,44 @@ export const UI_TRANSLATIONS = {
       orderSentTitle: 'Commande envoyée !',
       orderSentBody: 'Votre commande a bien été transmise à la cuisine du restaurant.',
       orderNewBtn: 'Commander autre chose',
+      trackOrderBtn: 'Suivre ma commande en direct',
       remove: 'Retirer',
+      decreaseQty: 'Diminuer la quantité',
+      increaseQty: 'Augmenter la quantité',
+    },
+    tracking: {
+      eyebrow: 'Suivi de commande en direct',
+      title: 'Votre commande',
+      tableBadgePrefix: 'Table',
+      statusNewMsg: 'Votre commande a bien été reçue.',
+      statusAcceptedMsg: 'Votre commande a été confirmée.',
+      statusPreparingMsg: 'Votre commande est en préparation.',
+      statusReadyMsg: 'Votre commande est prête !',
+      statusServedMsg: 'Votre commande a été servie.',
+      statusCancelledMsg: 'Votre commande a été annulée.',
+      stepNew: 'Reçue',
+      stepAccepted: 'Confirmée',
+      stepPreparing: 'En préparation',
+      stepReady: 'Prête',
+      stepServed: 'Servie',
+      stepCancelled: 'Annulée',
+      liveBadge: 'Mise à jour automatique',
+      itemsTitle: 'Plats commandés',
+      totalLabel: 'Montant total',
+      orderedAtLabel: 'Commandée à',
+      updatedAtLabel: 'Dernière mise à jour',
+      copyLinkBtn: 'Copier mon lien de suivi',
+      linkCopied: 'Lien de suivi copié !',
+      linkHint:
+        'Conservez ou copiez ce lien pour retrouver le suivi de votre commande même si vous fermez cette page.',
+      refreshBtn: 'Actualiser',
+      backToMenuBtn: 'Retour au menu',
+      loadingTitle: 'Chargement de votre commande...',
+      notFoundTitle: 'Commande introuvable',
+      notFoundBody:
+        'Ce lien de suivi est invalide, expiré ou appartient à un autre établissement.',
+      resumeBannerTitle: 'Commande en cours',
+      resumeBannerCta: 'Voir le suivi en direct',
     },
     location: {
       eyebrow: 'Implantation fictive · Lubumbashi',
@@ -92,8 +145,10 @@ export const UI_TRANSLATIONS = {
       subtitle:
         'Fiche établissement fictive illustrant le déploiement SMARTMENU QR en République Démocratique du Congo.',
       addressLabel: 'Adresse de démonstration',
+      addressPlain: 'Adresse',
       hoursLabel: 'Horaires d’ouverture',
       phoneLabel: 'Téléphone démo',
+      phonePlain: 'Téléphone',
       offlineTitle: 'Prêt avec ou sans Internet (PWA)',
       offlineBody:
         'Après une première visite connectée pour télécharger les données dans IndexedDB et le cache PWA, le menu déjà consulté reste accessible même hors ligne.',
@@ -230,6 +285,8 @@ export const UI_TRANSLATIONS = {
       backToMenu: 'Retour au menu client',
       activeRestaurant: 'Établissement actif',
       isolatedNotice: 'Isolation stricte : accès limité uniquement à votre restaurant.',
+      serveurIsolatedNotice:
+        'Espace Serveur isolé : accès uniquement aux commandes et statuts de votre restaurant.',
       adminNotice: 'Accès Administrateur Principal : supervision complète de tous les restaurants.',
       tabOverview: 'Vue d’ensemble',
       tabRestaurants: 'Restaurants',
@@ -267,8 +324,11 @@ export const UI_TRANSLATIONS = {
       confirmDeleteRestBtn: 'Confirmer la suppression',
       statusActive: 'Actif',
       statusSuspended: 'Suspendu',
-      createOwnerTitle: 'Nouveau compte restaurateur',
-      ownerName: 'Nom du gérant',
+      createOwnerTitle: 'Nouveau compte pro',
+      accountTypeLabel: 'Rôle du compte',
+      roleRestaurateurLabel: 'Restaurateur (Gérant)',
+      roleServeurLabel: 'Serveur (Commandes uniquement)',
+      ownerName: 'Nom du gérant ou serveur',
       ownerProEmail: 'Adresse e-mail de connexion',
       ownerProEmailPlaceholder: 'ex. rocomamas.lubumbashi@smartmenu.cd',
       ownerEmail: 'Identifiant simple (optionnel)',
@@ -424,6 +484,44 @@ export const UI_TRANSLATIONS = {
       messagingNewOrderBanner: 'Nouvelle commande reçue',
       messagingRefreshBtn: 'Actualiser',
       messagingUnreadSuffix: 'non lue(s)',
+      messagingTabActive: 'Suivi & en cours',
+      messagingTabHistory: 'Historique des commandes',
+      messagingSearchTablePlaceholder: 'Rechercher par table (ex. 05)...',
+      messagingFilterDateLabel: 'Filtrer par date',
+      messagingFilterAllStatuses: 'Tous statuts',
+      messagingResetFilters: 'Réinitialiser',
+      messagingStatusLabel: 'Statut de la commande',
+      messagingUpdatedAtPrefix: 'Mis à jour :',
+      orderStatusNew: 'Nouvelle',
+      orderStatusAccepted: 'Acceptée',
+      orderStatusPreparing: 'En préparation',
+      orderStatusReady: 'Prête',
+      orderStatusServed: 'Servie',
+      orderStatusCancelled: 'Annulée',
+      salesDashboardTitle: 'TABLEAU DE BORD DES VENTES',
+      salesDashboardSubtitle: 'Chiffre d’affaires, suivi d’activité et plats les plus commandés.',
+      salesKpiReceived: 'Commandes reçues',
+      salesKpiTodayRevenue: 'CA du jour',
+      salesKpiInProgress: 'En cours',
+      salesKpiServed: 'Servies',
+      salesKpiCancelledNote: 'annulée(s) exclue(s) du CA',
+      salesKpiTotalRevenue: 'CA cumulé (hors annulées)',
+      salesTopDishesTitle: 'Plats les plus commandés',
+      salesTopDishesEmpty: 'Aucune vente enregistrée pour le moment.',
+      salesQtyOrdered: 'commandé(s)',
+      salesEvolutionTitle: 'Évolution des ventes',
+      salesPeriodDay: 'Par jour',
+      salesPeriodWeek: 'Par semaine',
+      salesPeriodMonth: 'Par mois',
+      salesOrdersLabel: 'commandes',
+      salesOrderSingle: 'commande',
+      salesNoSalesPeriod: 'Aucune vente non annulée sur cette période.',
+      salesTodayLabel: 'Aujourd’hui',
+      serveurWorkspaceBadge: 'Espace Serveur · Salle & Commandes',
+      serveurWorkspaceSubtitle:
+        'Réception en direct, confirmation et suivi d’avancement des commandes de cet établissement.',
+      serveurMessagingUnavailable:
+        'La messagerie des commandes n’est pas activée pour cet établissement.',
     },
     toast: {
       dishAdded: 'Plat ajouté au menu.',
@@ -486,6 +584,7 @@ export const UI_TRANSLATIONS = {
     footer: {
       tagline:
         'Plateforme SaaS de menus numériques par QR code conçue pour fonctionner avec et sans connexion Internet.',
+      navigationTitle: 'Navigation',
       disclaimerTitle: 'Avertissement de démonstration',
       disclaimerBody:
         'RocoMamas Lubumbashi est utilisé ici uniquement à titre de démonstration commerciale indépendante et non officielle. Produits, descriptions et prix en Francs Congolais (FC) sont entièrement fictifs. Aucun partenariat ni approbation officielle n’est revendiqué.',
@@ -497,12 +596,19 @@ export const UI_TRANSLATIONS = {
   },
   en: {
     brand: 'SMARTMENU QR',
+    languageSelector: {
+      buttonLabel: 'Select language',
+      title: 'Language',
+      currentLabel: 'Current',
+    },
     nav: {
       home: 'Home',
       specialties: 'Specialties',
       menu: 'Menu',
       location: 'Location',
       pro: 'Pro Portal',
+      mainNavAria: 'Main navigation',
+      menuToggleAria: 'Menu',
     },
     hero: {
       demoNotice: 'Independent & unofficial commercial demo — Fictional pricing',
@@ -523,6 +629,7 @@ export const UI_TRANSLATIONS = {
       eyebrow: 'Guest favorites',
       title: 'Popular Dishes',
       subtitle: 'Top-ordered picks in our Lubumbashi demonstration catalog.',
+      subtitleVenuePrefix: 'Guest favorites most ordered at',
     },
     menu: {
       eyebrow: 'Interactive digital menu',
@@ -546,6 +653,7 @@ export const UI_TRANSLATIONS = {
       resetFilters: 'Reset filters',
       ingredientsLabel: 'Ingredients & preparation',
       priceLabel: 'Demo price (fictional)',
+      priceLabelPlain: 'Price',
       close: 'Close',
       currency: 'FC',
       addToCart: 'Add to cart',
@@ -556,6 +664,7 @@ export const UI_TRANSLATIONS = {
         'This restaurant has been deactivated by platform administration. Its public menu is currently unavailable.',
       loadingMenu: 'Loading menu...',
       loadingOfflineHint: 'Saving automatically for offline browsing.',
+      categoriesAria: 'Categories',
     },
     cart: {
       buttonLabel: 'Cart',
@@ -568,6 +677,7 @@ export const UI_TRANSLATIONS = {
       tableNumberLabel: 'Table number',
       tableNumberPlaceholder: 'E.g. 05',
       tableNumberRequired: 'Please enter your table number before placing the order.',
+      tableLabelShort: 'Table',
       totalLabel: 'Estimated total',
       clearCart: 'Clear cart',
       demoWarningTitle: 'Local preparation only',
@@ -580,7 +690,44 @@ export const UI_TRANSLATIONS = {
       orderSentTitle: 'Order sent!',
       orderSentBody: 'Your order has been sent directly to the restaurant kitchen.',
       orderNewBtn: 'Place another order',
+      trackOrderBtn: 'Track my order live',
       remove: 'Remove',
+      decreaseQty: 'Decrease quantity',
+      increaseQty: 'Increase quantity',
+    },
+    tracking: {
+      eyebrow: 'Live order tracking',
+      title: 'Your order',
+      tableBadgePrefix: 'Table',
+      statusNewMsg: 'Your order has been received.',
+      statusAcceptedMsg: 'Your order has been confirmed.',
+      statusPreparingMsg: 'Your order is being prepared.',
+      statusReadyMsg: 'Your order is ready!',
+      statusServedMsg: 'Your order has been served.',
+      statusCancelledMsg: 'Your order has been cancelled.',
+      stepNew: 'Received',
+      stepAccepted: 'Confirmed',
+      stepPreparing: 'Preparing',
+      stepReady: 'Ready',
+      stepServed: 'Served',
+      stepCancelled: 'Cancelled',
+      liveBadge: 'Automatic live updates',
+      itemsTitle: 'Ordered dishes',
+      totalLabel: 'Total amount',
+      orderedAtLabel: 'Ordered at',
+      updatedAtLabel: 'Last update',
+      copyLinkBtn: 'Copy tracking link',
+      linkCopied: 'Tracking link copied!',
+      linkHint:
+        'Save or copy this link to return to your live order status even if you close this tab.',
+      refreshBtn: 'Refresh',
+      backToMenuBtn: 'Back to menu',
+      loadingTitle: 'Loading your order...',
+      notFoundTitle: 'Order not found',
+      notFoundBody:
+        'This tracking link is invalid, expired, or belongs to another restaurant.',
+      resumeBannerTitle: 'Active order',
+      resumeBannerCta: 'View live tracking',
     },
     location: {
       eyebrow: 'Fictional demo site · Lubumbashi',
@@ -588,8 +735,10 @@ export const UI_TRANSLATIONS = {
       subtitle:
         'Fictional venue profile showcasing a SMARTMENU QR deployment in the Democratic Republic of the Congo.',
       addressLabel: 'Demo address',
+      addressPlain: 'Address',
       hoursLabel: 'Opening hours',
       phoneLabel: 'Demo phone',
+      phonePlain: 'Phone',
       offlineTitle: 'Ready online & offline (PWA)',
       offlineBody:
         'After an initial connected visit to download data into IndexedDB and the PWA cache, previously viewed menus remain browsable even offline.',
@@ -651,7 +800,7 @@ export const UI_TRANSLATIONS = {
       headingFallback: 'Local Digital Menu',
       subtitle:
         'You are connected to the restaurant local server. Tap the button below to load the full menu, even without Internet.',
-      ctaButton: 'CONNECTER ET ACCÉDER AU MENU',
+      ctaButton: 'CONNECT & OPEN MENU',
       checkingServer: 'Connecting to local menu...',
       serverReady: 'Local server ready — Menu available offline',
       serverChecking: 'Checking local server...',
@@ -724,6 +873,8 @@ export const UI_TRANSLATIONS = {
       backToMenu: 'Back to customer menu',
       activeRestaurant: 'Active venue',
       isolatedNotice: 'Strict isolation: access restricted exclusively to your restaurant.',
+      serveurIsolatedNotice:
+        'Isolated Server Workspace: access restricted to live orders and statuses for your venue.',
       adminNotice: 'Super Admin access: full visibility across all registered restaurants.',
       tabOverview: 'Overview',
       tabRestaurants: 'Restaurants',
@@ -761,8 +912,11 @@ export const UI_TRANSLATIONS = {
       confirmDeleteRestBtn: 'Confirm deletion',
       statusActive: 'Active',
       statusSuspended: 'Suspended',
-      createOwnerTitle: 'New restaurant owner account',
-      ownerName: 'Manager name',
+      createOwnerTitle: 'New pro account',
+      accountTypeLabel: 'Account role',
+      roleRestaurateurLabel: 'Restaurateur (Manager)',
+      roleServeurLabel: 'Server (Orders only)',
+      ownerName: 'Manager or server name',
       ownerProEmail: 'Login email address',
       ownerProEmailPlaceholder: 'e.g. rocomamas.lubumbashi@smartmenu.cd',
       ownerEmail: 'Simple username (optional)',
@@ -918,6 +1072,44 @@ export const UI_TRANSLATIONS = {
       messagingNewOrderBanner: 'New order received',
       messagingRefreshBtn: 'Refresh',
       messagingUnreadSuffix: 'unread',
+      messagingTabActive: 'Live & Tracking',
+      messagingTabHistory: 'Order History',
+      messagingSearchTablePlaceholder: 'Search by table (e.g. 05)...',
+      messagingFilterDateLabel: 'Filter by date',
+      messagingFilterAllStatuses: 'All statuses',
+      messagingResetFilters: 'Reset',
+      messagingStatusLabel: 'Order status',
+      messagingUpdatedAtPrefix: 'Updated:',
+      orderStatusNew: 'New',
+      orderStatusAccepted: 'Accepted',
+      orderStatusPreparing: 'Preparing',
+      orderStatusReady: 'Ready',
+      orderStatusServed: 'Served',
+      orderStatusCancelled: 'Cancelled',
+      salesDashboardTitle: 'SALES DASHBOARD',
+      salesDashboardSubtitle: 'Real revenue, order activity, and top-selling dishes.',
+      salesKpiReceived: 'Orders received',
+      salesKpiTodayRevenue: 'Today’s revenue',
+      salesKpiInProgress: 'In progress',
+      salesKpiServed: 'Served',
+      salesKpiCancelledNote: 'cancelled excluded from revenue',
+      salesKpiTotalRevenue: 'Total revenue (excl. cancelled)',
+      salesTopDishesTitle: 'Most ordered dishes',
+      salesTopDishesEmpty: 'No completed sales recorded yet.',
+      salesQtyOrdered: 'ordered',
+      salesEvolutionTitle: 'Sales trend',
+      salesPeriodDay: 'Daily',
+      salesPeriodWeek: 'Weekly',
+      salesPeriodMonth: 'Monthly',
+      salesOrdersLabel: 'orders',
+      salesOrderSingle: 'order',
+      salesNoSalesPeriod: 'No active sales recorded in this period.',
+      salesTodayLabel: 'Today',
+      serveurWorkspaceBadge: 'Server Workspace · Orders & Service',
+      serveurWorkspaceSubtitle:
+        'Live incoming table orders, confirmation, and service status updates for this venue.',
+      serveurMessagingUnavailable:
+        'Order messaging is not enabled for this venue.',
     },
     toast: {
       dishAdded: 'Dish added to menu.',
@@ -980,6 +1172,7 @@ export const UI_TRANSLATIONS = {
     footer: {
       tagline:
         'Multi-restaurant QR digital menu SaaS engineered to work seamlessly both online and offline.',
+      navigationTitle: 'Navigation',
       disclaimerTitle: 'Commercial Demo Notice',
       disclaimerBody:
         'RocoMamas Lubumbashi is featured strictly as an independent, unofficial commercial demonstration. All dishes, descriptions, and Congolese Franc (FC) prices are fictional. No official endorsement or affiliation is claimed.',
@@ -990,3 +1183,72 @@ export const UI_TRANSLATIONS = {
     },
   },
 } as const;
+
+type DeepStringify<T> = {
+  [K in keyof T]: T[K] extends string ? string : DeepStringify<T[K]>;
+};
+
+export type TranslationSchema = DeepStringify<typeof UI_TRANSLATIONS.fr>;
+
+const CUSTOMER_LOCALES: Record<
+  Exclude<Language, 'fr' | 'en'>,
+  CustomerLocaleBundle
+> = {
+  ...CUSTOMER_LOCALES_A,
+  ...CUSTOMER_LOCALES_B,
+};
+
+function mergeCustomerBundle(bundle: CustomerLocaleBundle): TranslationSchema {
+  const base = UI_TRANSLATIONS.en;
+  return {
+    ...base,
+    languageSelector: bundle.languageSelector,
+    nav: bundle.nav,
+    hero: bundle.hero,
+    specialties: bundle.specialties,
+    popular: bundle.popular,
+    menu: bundle.menu,
+    cart: bundle.cart,
+    tracking: bundle.tracking,
+    location: bundle.location,
+    qr: {
+      ...base.qr,
+      ...bundle.qr,
+    },
+    connect: bundle.connect,
+    offline: bundle.offline,
+    sync: bundle.sync,
+    footer: bundle.footer,
+    toast: {
+      ...base.toast,
+      ...bundle.toast,
+    },
+    pro: {
+      ...base.pro,
+      ...bundle.pro,
+    },
+  };
+}
+
+const RESOLVED_TRANSLATIONS: Record<Language, TranslationSchema> = {
+  fr: UI_TRANSLATIONS.fr,
+  en: UI_TRANSLATIONS.en,
+  pt: mergeCustomerBundle(CUSTOMER_LOCALES.pt),
+  zh: mergeCustomerBundle(CUSTOMER_LOCALES.zh),
+  it: mergeCustomerBundle(CUSTOMER_LOCALES.it),
+  es: mergeCustomerBundle(CUSTOMER_LOCALES.es),
+  de: mergeCustomerBundle(CUSTOMER_LOCALES.de),
+  hi: mergeCustomerBundle(CUSTOMER_LOCALES.hi),
+  ar: mergeCustomerBundle(CUSTOMER_LOCALES.ar),
+  nl: mergeCustomerBundle(CUSTOMER_LOCALES.nl),
+  sv: mergeCustomerBundle(CUSTOMER_LOCALES.sv),
+  ja: mergeCustomerBundle(CUSTOMER_LOCALES.ja),
+  tr: mergeCustomerBundle(CUSTOMER_LOCALES.tr),
+  ru: mergeCustomerBundle(CUSTOMER_LOCALES.ru),
+  sw: mergeCustomerBundle(CUSTOMER_LOCALES.sw),
+};
+
+export function getTranslations(language: Language): TranslationSchema {
+  return RESOLVED_TRANSLATIONS[language] ?? UI_TRANSLATIONS.fr;
+}
+

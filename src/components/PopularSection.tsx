@@ -20,7 +20,7 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
   categories,
   onSelectDish,
 }) => {
-  const { t, pick, formatFC, language } = useLanguage();
+  const { t, pickField, formatFC } = useLanguage();
   const { addToCart } = useCart();
   const { showToast } = useToast();
 
@@ -33,7 +33,7 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
 
   const getCategoryName = (id: MenuItem['categoryId']) => {
     const found = categories.find((c) => c.id === id);
-    return found ? pick(found.name) : id;
+    return found ? pickField('category', found.id, 'name', found.name, found.restaurantId ?? null) : id;
   };
 
   return (
@@ -71,9 +71,7 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
             {restaurant.id === 'rocomamas-lubumbashi' ||
             (restaurant.isDemo && !loungeTheme)
               ? t.popular.subtitle
-              : language === 'fr'
-              ? `Les incontournables les plus appréciés chez ${restaurant.name}.`
-              : `Guest favorites most ordered at ${restaurant.name}.`}
+              : `${t.popular.subtitleVenuePrefix} ${restaurant.name}.`}
           </p>
         </div>
 
@@ -94,8 +92,8 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
               }}
               className={
                 loungeTheme
-                  ? 'group text-left flex items-stretch gap-3.5 rounded-2xl bg-[#F0E5D0] border border-[#71877D]/45 hover:border-[#263D35] p-3 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#263D35] shadow-sm'
-                  : 'group text-left flex items-stretch gap-3.5 rounded-2xl bg-[#141418] border border-zinc-800/90 hover:border-red-500/50 p-3 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-orange-500'
+                  ? 'group text-start flex items-stretch gap-3.5 rounded-2xl bg-[#F0E5D0] border border-[#71877D]/45 hover:border-[#263D35] p-3 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-[#263D35] shadow-sm'
+                  : 'group text-start flex items-stretch gap-3.5 rounded-2xl bg-[#141418] border border-zinc-800/90 hover:border-red-500/50 p-3 transition-transform duration-150 hover:-translate-y-0.5 cursor-pointer focus-visible:outline-2 focus-visible:outline-orange-500'
               }
             >
               <div
@@ -105,7 +103,7 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
               >
                 <CulinaryImage
                   src={dish.image}
-                  alt={pick(dish.name)}
+                  alt={pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}
                   variant="thumb"
                   width={96}
                   height={96}
@@ -143,19 +141,20 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
                         : 'text-white group-hover:text-orange-400'
                     }`}
                   >
-                    {pick(dish.name)}
+                    {pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}
                   </h3>
                   <p
                     className={`mt-1 text-xs line-clamp-2 leading-snug ${
                       loungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'
                     }`}
                   >
-                    {pick(dish.description)}
+                    {pickField('menu_item', dish.id, 'description', dish.description, dish.restaurantId)}
                   </p>
                 </div>
 
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <span
+                    dir="ltr"
                     style={loungeTheme ? undefined : { color: secondary }}
                     className={`font-mono text-sm font-bold tabular-nums ${
                       loungeTheme ? 'text-[#263D35]' : ''
@@ -169,10 +168,12 @@ export const PopularSection: React.FC<PopularSectionProps> = ({
                     onClick={(e) => {
                       e.stopPropagation();
                       addToCart(restaurant.id, dish, 1);
-                      showToast(`${t.toast.addedToCart} ${pick(dish.name)}`);
+                      showToast(
+                        `${t.toast.addedToCart} ${pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}`
+                      );
                     }}
                     style={loungeTheme ? undefined : { backgroundColor: primary }}
-                    aria-label={`${t.menu.addToCart} ${pick(dish.name)}`}
+                    aria-label={`${t.menu.addToCart} ${pickField('menu_item', dish.id, 'name', dish.name, dish.restaurantId)}`}
                     className={
                       loungeTheme
                         ? 'min-h-[34px] px-2.5 rounded-lg inline-flex items-center gap-1 text-xs font-semibold bg-[#263D35] hover:bg-[#1D3029] text-[#F0E5D0] transition cursor-pointer shrink-0'

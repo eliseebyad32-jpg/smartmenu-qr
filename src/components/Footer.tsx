@@ -13,11 +13,17 @@ export const Footer: React.FC<FooterProps> = ({
   loungeTheme = false,
   restaurant = null,
 }) => {
-  const { t, pick } = useLanguage();
+  const { t, pickField } = useLanguage();
   const isRocoMamas = !restaurant || restaurant.id === 'rocomamas-lubumbashi';
   const venueNotice = isRocoMamas
     ? t.footer.disclaimerBody
-    : pick(restaurant.demoDisclaimer) || t.footer.genericDisclaimerBody;
+    : pickField(
+        'restaurant',
+        restaurant.id,
+        'demo_disclaimer',
+        restaurant.demoDisclaimer,
+        restaurant.id
+      ) || t.footer.genericDisclaimerBody;
   const venueNoticeTitle = isRocoMamas ? t.footer.disclaimerTitle : t.footer.genericDisclaimerTitle;
 
   return (
@@ -58,7 +64,7 @@ export const Footer: React.FC<FooterProps> = ({
                 loungeTheme ? 'text-[#D6C5A2]' : 'text-zinc-300'
               }`}
             >
-              Navigation
+              {t.footer.navigationTitle}
             </p>
             <ul
               className={`space-y-2 text-sm ${

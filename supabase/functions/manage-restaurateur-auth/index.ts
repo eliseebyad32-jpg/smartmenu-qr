@@ -8,7 +8,7 @@ interface ProfileRow {
   username: string | null;
   full_name: string;
   email: string;
-  role: 'super_admin' | 'restaurateur';
+  role: 'super_admin' | 'restaurateur' | 'serveur';
   restaurant_id: string | null;
   is_active: boolean;
 }
@@ -208,19 +208,29 @@ Deno.serve(async (req: Request) => {
 
   try {
     if (action === 'create_restaurateur') {
+      const requestedRole = String(body.role || 'restaurateur').trim().toLowerCase();
+      const targetRole: 'restaurateur' | 'serveur' =
+        requestedRole === 'serveur' ? 'serveur' : 'restaurateur';
       const email = String(body.email || '').trim().toLowerCase();
       const password = String(body.password || '');
       const fullNameInput = String(body.fullName || body.name || '').trim();
       const restaurantId = String(body.restaurantId || '').trim();
       const rawUsername = String(body.username || '').trim();
       const hasExplicitUsername = rawUsername.length >= 2;
-      let username = deriveSafeUsername(rawUsername, email);
+      let username = deriveSafeUsername(rawUsername, email || `${targetRole}-${restaurantId}`);
       const fullName = fullNameInput || username;
 
-      if (!EMAIL_RE.test(email)) {
+      if (targetRole === 'restaurateur' && !EMAIL_RE.test(email)) {
         return jsonResponse(
           400,
           { ok: false, error: 'Une adresse e-mail valide est requise pour Supabase Authentication.' },
+          corsHeaders
+        );
+      }
+      if (email && !EMAIL_RE.test(email)) {
+        return jsonResponse(
+          400,
+          { ok: false, error: 'Adresse e-mail invalide.' },
           corsHeaders
         );
       }
@@ -253,35 +263,37 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      // Check existing email conflicts first (exact case-insensitive match via eq/ilike)
-      const { data: byEmailData, error: byEmailErr } = await adminClient
-        .from('profiles')
-        .select('id, username, email, role')
-        .ilike('email', email);
+      // Check existing email conflicts when an email was supplied
+      if (email) {
+        const { data: byEmailData, error: byEmailErr } = await adminClient
+          .from('profiles')
+          .select('id, username, email, role')
+          .ilike('email', email);
 
-      if (byEmailErr) {
-        return jsonResponse(
-          500,
-          { ok: false, error: byEmailErr.message || 'Erreur DB.' },
-          corsHeaders
-        );
-      }
+        if (byEmailErr) {
+          return jsonResponse(
+            500,
+            { ok: false, error: byEmailErr.message || 'Erreur DB.' },
+            corsHeaders
+          );
+        }
 
-      const emailMatch = (byEmailData || []).find(
-        (p) => String(p.email || '').trim().toLowerCase() === email
-      );
-      if (emailMatch) {
-        return jsonResponse(
-          409,
-          {
-            ok: false,
-            error:
-              String(emailMatch.role || '').toLowerCase() === 'super_admin'
-                ? 'Cette adresse e-mail appartient déjà au compte Super Admin.'
-                : 'Cette adresse e-mail est déjà utilisée par un autre profil.',
-          },
-          corsHeaders
+        const emailMatch = (byEmailData || []).find(
+          (p) => String(p.email || '').trim().toLowerCase() === email
         );
+        if (emailMatch) {
+          return jsonResponse(
+            409,
+            {
+              ok: false,
+              error:
+                String(emailMatch.role || '').toLowerCase() === 'super_admin'
+                  ? 'Cette adresse e-mail appartient déjà au compte Super Admin.'
+                  : 'Cette adresse e-mail est déjà utilisée par un autre profil.',
+            },
+            corsHeaders
+          );
+        }
       }
 
       // Check username conflicts; if username was auto-derived (not typed manually), disambiguate automatically
@@ -322,89 +334,95 @@ Deno.serve(async (req: Request) => {
         username = `${base}-${suffix}`;
       }
 
-      const { data: existingAuthId, error: findAuthErr } = await adminClient.rpc(
-        'service_find_auth_user_id_by_email',
-        { p_email: email }
-      );
-
       let newUserId: string;
       let reusedOrphanAuth = false;
+      let createdAuthUser = false;
 
-      if (!findAuthErr && existingAuthId) {
-        // Check if a profile already exists for this auth.users ID
-        const { data: orphanProfileCheck } = await adminClient
-          .from('profiles')
-          .select('id, role')
-          .eq('id', existingAuthId)
-          .maybeSingle();
+      if (email) {
+        const { data: existingAuthId, error: findAuthErr } = await adminClient.rpc(
+          'service_find_auth_user_id_by_email',
+          { p_email: email }
+        );
 
-        if (orphanProfileCheck) {
-          return jsonResponse(
-            409,
+        if (!findAuthErr && existingAuthId) {
+          // Check if a profile already exists for this auth.users ID
+          const { data: orphanProfileCheck } = await adminClient
+            .from('profiles')
+            .select('id, role')
+            .eq('id', existingAuthId)
+            .maybeSingle();
+
+          if (orphanProfileCheck) {
+            return jsonResponse(
+              409,
+              {
+                ok: false,
+                error:
+                  'Un compte actif existe déjà dans Supabase Authentication pour cette adresse e-mail.',
+              },
+              corsHeaders
+            );
+          }
+
+          // Safe recovery for an orphan auth.users record (no linked public.profiles row)
+          const { data: updatedAuth, error: updAuthErr } = await adminClient.auth.admin.updateUserById(
+            String(existingAuthId),
             {
-              ok: false,
-              error:
-                'Un compte actif existe déjà dans Supabase Authentication pour cette adresse e-mail.',
-            },
-            corsHeaders
+              password,
+              email_confirm: true,
+              ban_duration: 'none',
+              user_metadata: {
+                full_name: fullName,
+                username,
+                role: targetRole,
+                restaurant_id: restaurantId,
+              },
+            }
           );
-        }
 
-        // Safe recovery for an orphan auth.users record (no linked public.profiles row)
-        const { data: updatedAuth, error: updAuthErr } = await adminClient.auth.admin.updateUserById(
-          String(existingAuthId),
-          {
+          if (updAuthErr || !updatedAuth?.user) {
+            return jsonResponse(
+              409,
+              {
+                ok: false,
+                error:
+                  updAuthErr?.message ||
+                  'Un compte existe déjà dans Supabase Authentication pour cette adresse e-mail.',
+              },
+              corsHeaders
+            );
+          }
+
+          newUserId = updatedAuth.user.id;
+          reusedOrphanAuth = true;
+        } else {
+          const { data: createdAuth, error: authCreateErr } = await adminClient.auth.admin.createUser({
+            email,
             password,
             email_confirm: true,
-            ban_duration: 'none',
             user_metadata: {
               full_name: fullName,
               username,
-              role: 'restaurateur',
+              role: targetRole,
               restaurant_id: restaurantId,
             },
+          });
+
+          if (authCreateErr || !createdAuth?.user) {
+            const rawMsg = authCreateErr?.message || '';
+            const friendly =
+              rawMsg.toLowerCase().includes('already been registered') ||
+              rawMsg.toLowerCase().includes('already exists')
+                ? 'Un compte existe déjà dans Supabase Authentication pour cette adresse e-mail.'
+                : rawMsg || 'Impossible de créer le compte dans Supabase Auth.';
+            return jsonResponse(400, { ok: false, error: friendly }, corsHeaders);
           }
-        );
 
-        if (updAuthErr || !updatedAuth?.user) {
-          return jsonResponse(
-            409,
-            {
-              ok: false,
-              error:
-                updAuthErr?.message ||
-                'Un compte existe déjà dans Supabase Authentication pour cette adresse e-mail.',
-            },
-            corsHeaders
-          );
+          newUserId = createdAuth.user.id;
+          createdAuthUser = true;
         }
-
-        newUserId = updatedAuth.user.id;
-        reusedOrphanAuth = true;
       } else {
-        const { data: createdAuth, error: authCreateErr } = await adminClient.auth.admin.createUser({
-          email,
-          password,
-          email_confirm: true,
-          user_metadata: {
-            full_name: fullName,
-            username,
-            role: 'restaurateur',
-            restaurant_id: restaurantId,
-          },
-        });
-
-        if (authCreateErr || !createdAuth?.user) {
-          const rawMsg = authCreateErr?.message || '';
-          const friendly =
-            rawMsg.toLowerCase().includes('already been registered') ||
-            rawMsg.toLowerCase().includes('already exists')
-              ? 'Un compte existe déjà dans Supabase Authentication pour cette adresse e-mail.'
-              : rawMsg || 'Impossible de créer le compte dans Supabase Auth.';
-          return jsonResponse(400, { ok: false, error: friendly }, corsHeaders);
-        }
-
-        newUserId = createdAuth.user.id;
+        newUserId = crypto.randomUUID();
       }
 
       // Guard in case an auth trigger inserted a super_admin row (never overwrite super_admin)
@@ -415,7 +433,11 @@ Deno.serve(async (req: Request) => {
         .maybeSingle();
 
       if (preExistingProfile) {
-        if (!reusedOrphanAuth && String(preExistingProfile.role).toLowerCase() !== 'super_admin') {
+        if (
+          createdAuthUser &&
+          !reusedOrphanAuth &&
+          String(preExistingProfile.role).toLowerCase() !== 'super_admin'
+        ) {
           await adminClient.auth.admin.deleteUser(newUserId).catch(() => null);
         }
         return jsonResponse(
@@ -435,7 +457,7 @@ Deno.serve(async (req: Request) => {
           username,
           full_name: fullName,
           email,
-          role: 'restaurateur',
+          role: targetRole,
           restaurant_id: restaurantId,
           is_active: true,
         })
@@ -443,14 +465,14 @@ Deno.serve(async (req: Request) => {
         .single();
 
       if (profInsertErr || !insertedProfile) {
-        if (!reusedOrphanAuth) {
+        if (createdAuthUser && !reusedOrphanAuth) {
           await adminClient.auth.admin.deleteUser(newUserId).catch(() => null);
         }
         return jsonResponse(
           500,
           {
             ok: false,
-            error: profInsertErr?.message || 'Impossible de créer le profil restaurateur associé.',
+            error: profInsertErr?.message || 'Impossible de créer le profil associé.',
           },
           corsHeaders
         );
@@ -463,30 +485,37 @@ Deno.serve(async (req: Request) => {
       });
       if (credErr) {
         await adminClient.from('profiles').delete().eq('id', newUserId);
-        if (!reusedOrphanAuth) {
+        if (createdAuthUser && !reusedOrphanAuth) {
           await adminClient.auth.admin.deleteUser(newUserId).catch(() => null);
         }
         return jsonResponse(500, { ok: false, error: credErr.message }, corsHeaders);
       }
 
-      // Link restaurant owner_id if unset or pointing to a deleted/detached profile
-      let shouldAttachOwner = !restaurantRow.owner_id;
-      if (restaurantRow.owner_id) {
-        const { data: currentOwner } = await adminClient
-          .from('profiles')
-          .select('id, restaurant_id, is_active')
-          .eq('id', restaurantRow.owner_id)
-          .maybeSingle();
-        if (!currentOwner || currentOwner.restaurant_id !== restaurantId || !currentOwner.is_active) {
-          shouldAttachOwner = true;
+      // Only Restaurateur accounts can be linked as restaurant owner_id (never Serveur accounts)
+      if (targetRole === 'restaurateur') {
+        let shouldAttachOwner = !restaurantRow.owner_id;
+        if (restaurantRow.owner_id) {
+          const { data: currentOwner } = await adminClient
+            .from('profiles')
+            .select('id, restaurant_id, is_active, role')
+            .eq('id', restaurantRow.owner_id)
+            .maybeSingle();
+          if (
+            !currentOwner ||
+            currentOwner.role !== 'restaurateur' ||
+            currentOwner.restaurant_id !== restaurantId ||
+            !currentOwner.is_active
+          ) {
+            shouldAttachOwner = true;
+          }
         }
-      }
 
-      if (shouldAttachOwner) {
-        await adminClient
-          .from('restaurants')
-          .update({ owner_id: newUserId })
-          .eq('id', restaurantId);
+        if (shouldAttachOwner) {
+          await adminClient
+            .from('restaurants')
+            .update({ owner_id: newUserId })
+            .eq('id', restaurantId);
+        }
       }
 
       return jsonResponse(
@@ -664,7 +693,8 @@ Deno.serve(async (req: Request) => {
         );
       }
 
-      if (existing.role === 'restaurateur' && restaurantId) {
+      const isVenueStaff = existing.role === 'restaurateur' || existing.role === 'serveur';
+      if (isVenueStaff && restaurantId) {
         const { data: restRow } = await adminClient
           .from('restaurants')
           .select('id')
@@ -685,7 +715,7 @@ Deno.serve(async (req: Request) => {
               ...authUserRes.user.user_metadata,
               full_name: fullName,
               username,
-              restaurant_id: existing.role === 'restaurateur' ? restaurantId : null,
+              restaurant_id: isVenueStaff ? restaurantId : null,
             },
           });
           if (authUpdErr) {
@@ -700,7 +730,7 @@ Deno.serve(async (req: Request) => {
           username,
           full_name: fullName,
           email,
-          restaurant_id: existing.role === 'restaurateur' ? restaurantId : existing.restaurant_id,
+          restaurant_id: isVenueStaff ? restaurantId : existing.restaurant_id,
         })
         .eq('id', userId)
         .select('id, username, full_name, email, role, restaurant_id, is_active')
@@ -790,27 +820,39 @@ Deno.serve(async (req: Request) => {
         return jsonResponse(400, { ok: false, error: 'Identifiant utilisateur invalide.' }, corsHeaders);
       }
 
+      const { data: targetUser } = await adminClient
+        .from('profiles')
+        .select('id, role')
+        .eq('id', userId)
+        .maybeSingle();
+
+      if (!targetUser || (targetUser.role !== 'restaurateur' && targetUser.role !== 'serveur')) {
+        return jsonResponse(404, { ok: false, error: 'Compte introuvable.' }, corsHeaders);
+      }
+
       const { error: profErr } = await adminClient
         .from('profiles')
         .update({ restaurant_id: restaurantId })
         .eq('id', userId)
-        .eq('role', 'restaurateur');
+        .in('role', ['restaurateur', 'serveur']);
       if (profErr) {
         return jsonResponse(500, { ok: false, error: profErr.message }, corsHeaders);
       }
 
-      await adminClient
-        .from('restaurants')
-        .update({ owner_id: null })
-        .eq('owner_id', userId)
-        .neq('id', restaurantId || '');
-
-      if (restaurantId) {
+      if (targetUser.role === 'restaurateur') {
         await adminClient
           .from('restaurants')
-          .update({ owner_id: userId })
-          .eq('id', restaurantId)
-          .is('owner_id', null);
+          .update({ owner_id: null })
+          .eq('owner_id', userId)
+          .neq('id', restaurantId || '');
+
+        if (restaurantId) {
+          await adminClient
+            .from('restaurants')
+            .update({ owner_id: userId })
+            .eq('id', restaurantId)
+            .is('owner_id', null);
+        }
       }
 
       const { data: authUserRes } = await adminClient.auth.admin.getUserById(userId);

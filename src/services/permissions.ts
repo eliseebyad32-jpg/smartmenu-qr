@@ -21,6 +21,16 @@ export function isActiveRestaurateur(user: PlatformUser | null | undefined): boo
   );
 }
 
+export function isActiveServeur(user: PlatformUser | null | undefined): boolean {
+  return Boolean(
+    user &&
+      user.isActive &&
+      user.role === 'serveur' &&
+      typeof user.assignedRestaurantId === 'string' &&
+      user.assignedRestaurantId.length > 0
+  );
+}
+
 export function canCreateRestaurant(user: PlatformUser | null | undefined): boolean {
   return isSuperAdmin(user);
 }
@@ -68,6 +78,26 @@ export function canManageCategory(
     return Boolean(category.restaurantId && category.restaurantId === user?.assignedRestaurantId);
   }
   return false;
+}
+
+export function canAccessRestaurantOrders(
+  user: PlatformUser | null | undefined,
+  restaurantId: string | null | undefined
+): boolean {
+  if (!restaurantId) return false;
+  if (isSuperAdmin(user)) return true;
+  if (isActiveRestaurateur(user) || isActiveServeur(user)) {
+    return user?.assignedRestaurantId === restaurantId;
+  }
+  return false;
+}
+
+export function canViewSalesDashboard(user: PlatformUser | null | undefined): boolean {
+  return isSuperAdmin(user) || isActiveRestaurateur(user);
+}
+
+export function canManageQrSettings(user: PlatformUser | null | undefined): boolean {
+  return isSuperAdmin(user) || isActiveRestaurateur(user);
 }
 
 export function canPushServerSync(user: PlatformUser | null | undefined): boolean {

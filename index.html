@@ -2,7 +2,7 @@
 <html lang="fr" class="dark scroll-smooth">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>SMARTMENU QR — Menu Numérique &amp; Commande à Table</title>
     <meta
       name="description"
@@ -23,6 +23,9 @@
     <link rel="apple-touch-icon" href="/apple-touch-icon.png" />
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="icon" type="image/png" sizes="192x192" href="/pwa-192x192.png" />
+    <style>
+      @keyframes smBootSpin { to { transform: rotate(360deg); } }
+    </style>
     <script>
       (function () {
         try {
@@ -35,7 +38,13 @@
             var rawVenue = window.localStorage.getItem('smartmenu_qr_venue_v1:' + slug);
             if (rawVenue) {
               var parsed = JSON.parse(rawVenue);
-              if (parsed && parsed.restaurant) venue = parsed.restaurant;
+              if (
+                parsed &&
+                parsed.restaurant &&
+                String(parsed.restaurant.slug || parsed.restaurant.id || '').trim().toLowerCase() === slug
+              ) {
+                venue = parsed.restaurant;
+              }
             }
           }
           var primary = venue && venue.primaryColor ? String(venue.primaryColor).toUpperCase() : '';
@@ -57,6 +66,15 @@
           } else if (venue && venue.name) {
             document.title = 'SMARTMENU QR — ' + String(venue.name);
           }
+          window.__SM_BOOT_VENUE__ = venue
+            ? {
+                slug: slug,
+                name: String(venue.name || ''),
+                logoUrl: String(venue.logoUrl || ''),
+                isTiptop: isTiptop,
+                primaryColor: primary || ''
+              }
+            : { slug: slug, name: isTiptop ? 'TIPTOP Restaurant & Lounge' : '', logoUrl: '', isTiptop: isTiptop, primaryColor: '' };
         } catch (e) {}
       })();
     </script>
@@ -82,6 +100,61 @@
     class="antialiased selection:bg-orange-600/30 selection:text-white"
   >
     <div id="root"></div>
+    <script>
+      (function () {
+        try {
+          var root = document.getElementById('root');
+          if (!root || root.firstChild) return;
+          var boot = window.__SM_BOOT_VENUE__;
+          if (!boot) return;
+          var wrap = document.createElement('div');
+          wrap.setAttribute('role', 'status');
+          wrap.setAttribute('aria-live', 'polite');
+          wrap.style.cssText =
+            'min-height:100vh;min-height:100dvh;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;padding:24px;text-align:center;' +
+            (boot.isTiptop
+              ? 'background:#D6C5A2;color:#263D35;'
+              : 'background:#09090B;color:#f4f4f5;');
+          var logo = String(boot.logoUrl || '').trim();
+          var safeLogo =
+            logo &&
+            (logo.indexOf('https://') === 0 ||
+              logo.indexOf('http://') === 0 ||
+              (logo.charAt(0) === '/' && logo.charAt(1) !== '/'));
+          if (safeLogo) {
+            var img = document.createElement('img');
+            img.src = logo;
+            img.alt = boot.name || 'Restaurant';
+            img.width = 72;
+            img.height = 72;
+            img.decoding = 'async';
+            if (logo.indexOf('http') === 0) img.referrerPolicy = 'no-referrer';
+            img.onerror = function () { img.style.display = 'none'; };
+            img.style.cssText =
+              'width:72px;height:72px;border-radius:16px;object-fit:cover;box-shadow:0 10px 28px rgba(0,0,0,0.22);' +
+              (boot.isTiptop
+                ? 'border:1px solid rgba(38,61,53,0.35);background:#1C2E27;'
+                : 'border:1px solid rgba(255,255,255,0.14);background:#18181B;');
+            wrap.appendChild(img);
+          }
+          if (boot.name) {
+            var title = document.createElement('div');
+            title.textContent = boot.name;
+            title.style.cssText =
+              'font-family:ui-sans-serif,system-ui,-apple-system,sans-serif;font-size:18px;font-weight:700;letter-spacing:-0.01em;max-width:320px;';
+            wrap.appendChild(title);
+          }
+          var spinner = document.createElement('div');
+          spinner.setAttribute('aria-hidden', 'true');
+          spinner.style.cssText =
+            'width:22px;height:22px;border-radius:9999px;border:2.5px solid ' +
+            (boot.isTiptop ? 'rgba(38,61,53,0.22);border-top-color:#263D35;' : 'rgba(244,244,245,0.18);border-top-color:#F97316;') +
+            'animation:smBootSpin 0.75s linear infinite;';
+          wrap.appendChild(spinner);
+          root.appendChild(wrap);
+        } catch (e) {}
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

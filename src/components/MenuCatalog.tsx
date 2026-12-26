@@ -187,8 +187,8 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
               aria-label={t.menu.searchPlaceholder}
               className={
                 loungeTheme
-                  ? 'w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-[#F0E5D0] border border-[#71877D]/55 text-sm text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35] transition-colors'
-                  : 'w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-[#141418] border border-zinc-800 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500 transition-colors'
+                  ? 'w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-[#F0E5D0] border border-[#71877D]/55 text-base sm:text-sm text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35] transition-colors'
+                  : 'w-full min-h-[44px] pl-10 pr-10 rounded-xl bg-[#141418] border border-zinc-800 text-base sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500 transition-colors'
               }
             />
             {searchQuery && (
@@ -230,7 +230,7 @@ export const MenuCatalog: React.FC<MenuCatalogProps> = ({
         <div
           role="tablist"
           aria-label={t.menu.categoriesAria}
-          className="flex items-center gap-2 overflow-x-auto no-scrollbar pb-2 mb-6"
+          className="flex items-center gap-2 overflow-x-auto no-scrollbar sm-scroll-touch pb-2 mb-6"
         >
           <button
             type="button"

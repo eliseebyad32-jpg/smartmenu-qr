@@ -1,6 +1,7 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { shouldTryLocalImageMirror } from '../utils/mobileCompat';
 
 export type ImageVariant = 'thumb' | 'medium' | 'hero' | 'full';
 
@@ -177,7 +178,7 @@ export const CulinaryImage: React.FC<CulinaryImageProps> = ({
         setFallbackStep(2);
         return;
       }
-      if (src.startsWith('http') || src.startsWith('/local-uploads/')) {
+      if (shouldTryLocalImageMirror(src)) {
         setFallbackStep(3);
         return;
       }
@@ -231,7 +232,7 @@ export const CulinaryImage: React.FC<CulinaryImageProps> = ({
           alt={alt}
           width={width}
           height={height}
-          loading="eager"
+          loading={priority ? 'eager' : 'lazy'}
           decoding="async"
           fetchPriority={priority ? 'high' : 'auto'}
           referrerPolicy={isExternalUrl ? 'no-referrer' : undefined}

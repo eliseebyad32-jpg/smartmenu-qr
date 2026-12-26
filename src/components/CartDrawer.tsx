@@ -18,6 +18,7 @@ import { useToast } from '../context/ToastContext';
 import { placeTableOrderInSupabase } from '../services/supabaseData';
 import { Restaurant, RestaurantOrder } from '../types/menu';
 import { saveCustomerOrderReceipt } from '../utils/customerOrderStorage';
+import { copyTextToClipboard, sanitizeCustomerError } from '../utils/mobileCompat';
 import { isOrderMessagingEnabled, isTiptopLoungeTheme } from '../utils/restaurantTheme';
 import { CulinaryImage } from './CulinaryImage';
 
@@ -55,8 +56,19 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
     if (!isOpen) {
       setOrderError(null);
       setSubmittedOrder(null);
+      return;
     }
-  }, [isOpen, restaurant.id]);
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
+    const handleKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKey);
+    };
+  }, [isOpen, restaurant.id, onClose]);
 
   if (!isOpen) return null;
 
@@ -83,13 +95,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
   };
 
   const handleCopySummary = async () => {
-    try {
-      await navigator.clipboard.writeText(buildOrderSummaryText());
+    const ok = await copyTextToClipboard(buildOrderSummaryText());
+    if (ok) {
       setCopiedSummary(true);
       showToast(t.cart.summaryCopied, 'info');
       window.setTimeout(() => setCopiedSummary(false), 2500);
-    } catch {
-      showToast(t.cart.summaryCopied, 'info');
     }
   };
 
@@ -136,8 +146,11 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         setSubmittedOrder(placed);
       }
     } catch (err) {
-      const msg =
-        err instanceof Error && err.message ? err.message : t.toast.supabaseError;
+      const msg = sanitizeCustomerError(
+        err,
+        t.toast.supabaseError,
+        t.sync.statusOffline
+      );
       setOrderError(msg);
       showToast(msg, 'error');
     } finally {
@@ -163,7 +176,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
       >
         {/* Header */}
         <div
-          className={`px-5 py-4 border-b flex items-center justify-between gap-4 ${
+          className={`px-5 pb-4 pt-[max(1rem,env(safe-area-inset-top))] border-b flex items-center justify-between gap-4 ${
             loungeTheme ? 'border-[#71877D]/40 bg-[#E6D7B8]' : 'border-zinc-800'
           }`}
         >
@@ -201,7 +214,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
         </div>
 
         {/* Cart Items */}
-        <div className="flex-1 overflow-y-auto p-5 space-y-4">
+        <div className="flex-1 overflow-y-auto sm-scroll-touch p-5 space-y-4">
           {orderEnabled && submittedOrder && items.length === 0 ? (
             <div
               className={
@@ -432,8 +445,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                         placeholder={t.menu.itemNotePlaceholder}
                         className={
                           loungeTheme
-                            ? 'flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg bg-[#F0E5D0] border border-[#71877D]/55 text-xs text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
-                            : 'flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
+                            ? 'flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg bg-[#F0E5D0] border border-[#71877D]/55 text-base sm:text-xs text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
+                            : 'flex-1 min-w-0 min-h-[38px] px-2.5 rounded-lg bg-zinc-900 border border-zinc-800 text-base sm:text-xs text-zinc-200 placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
                         }
                       />
                     </div>
@@ -470,8 +483,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       placeholder={t.cart.tableNumberPlaceholder}
                       className={
                         loungeTheme
-                          ? 'w-full min-h-[44px] px-3.5 rounded-xl bg-[#E6D7B8] border border-[#71877D]/55 text-sm font-semibold text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
-                          : 'w-full min-h-[44px] px-3.5 rounded-xl bg-[#18181D] border border-zinc-800 text-sm font-semibold text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
+                          ? 'w-full min-h-[44px] px-3.5 rounded-xl bg-[#E6D7B8] border border-[#71877D]/55 text-base sm:text-sm font-semibold text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
+                          : 'w-full min-h-[44px] px-3.5 rounded-xl bg-[#18181D] border border-zinc-800 text-base sm:text-sm font-semibold text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
                       }
                     />
                   </div>
@@ -506,7 +519,7 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
                       value={orderNotes}
                       onChange={(e) => setOrderNotes(restaurant.id, e.target.value)}
                       placeholder={t.cart.orderNotesPlaceholder}
-                      className="w-full p-3 rounded-xl bg-[#18181D] border border-zinc-800 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
+                      className="w-full p-3 rounded-xl bg-[#18181D] border border-zinc-800 text-base sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500"
                     />
                   </div>
 
@@ -532,8 +545,8 @@ export const CartDrawer: React.FC<CartDrawerProps> = ({
           <div
             className={
               loungeTheme
-                ? 'p-5 border-t border-[#71877D]/45 bg-[#E6D7B8] space-y-3'
-                : 'p-5 border-t border-zinc-800 bg-[#0D0D10] space-y-3'
+                ? 'px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border-t border-[#71877D]/45 bg-[#E6D7B8] space-y-3'
+                : 'px-5 pt-5 pb-[max(1.25rem,env(safe-area-inset-bottom))] border-t border-zinc-800 bg-[#0D0D10] space-y-3'
             }
           >
             <div className="flex items-center justify-between">

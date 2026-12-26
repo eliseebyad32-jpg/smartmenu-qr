@@ -23,6 +23,7 @@ import {
   buildCustomerTrackingUrl,
   updateCustomerOrderReceiptStatus,
 } from '../utils/customerOrderStorage';
+import { copyTextToClipboard, sanitizeCustomerError } from '../utils/mobileCompat';
 import { isTiptopLoungeTheme } from '../utils/restaurantTheme';
 
 interface CustomerOrderTrackingPageProps {
@@ -106,7 +107,9 @@ export const CustomerOrderTrackingPage: React.FC<CustomerOrderTrackingPageProps>
       } catch (err) {
         if (!mountedRef.current) return;
         if (!silent || !orderRef.current) {
-          setErrorMsg(err instanceof Error && err.message ? err.message : t.toast.supabaseError);
+          setErrorMsg(
+            sanitizeCustomerError(err, t.toast.supabaseError, t.sync.statusOffline)
+          );
         }
       } finally {
         if (mountedRef.current) {
@@ -115,7 +118,7 @@ export const CustomerOrderTrackingPage: React.FC<CustomerOrderTrackingPageProps>
         }
       }
     },
-    [orderId, trackingToken, t.toast.supabaseError]
+    [orderId, trackingToken, t.toast.supabaseError, t.sync.statusOffline]
   );
 
   // Initial fetch + Supabase Realtime Broadcast subscription + resilient fallback polling
@@ -248,14 +251,12 @@ export const CustomerOrderTrackingPage: React.FC<CustomerOrderTrackingPageProps>
     const slug = order?.restaurantSlug || restaurant?.slug || '';
     const link = buildCustomerTrackingUrl(slug, orderId, trackingToken);
     if (!link) return;
-    try {
-      await navigator.clipboard.writeText(link);
-    } catch {
-      // Fallback: toast still informs user
+    const ok = await copyTextToClipboard(link);
+    if (ok) {
+      setCopiedLink(true);
+      showToast(t.tracking.linkCopied, 'info');
+      window.setTimeout(() => setCopiedLink(false), 2500);
     }
-    setCopiedLink(true);
-    showToast(t.tracking.linkCopied, 'info');
-    window.setTimeout(() => setCopiedLink(false), 2500);
   };
 
   const cardClass = loungeTheme

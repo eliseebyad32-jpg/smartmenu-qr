@@ -1,7 +1,8 @@
-import React from 'react';
-import { ArrowDown, QrCode } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowDown, QrCode, RefreshCw } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { Restaurant } from '../types/menu';
+import { getRestaurantMonogram, shouldTryLocalImageMirror } from '../utils/mobileCompat';
 import { isTiptopLoungeTheme, TIPTOP_DEFAULT_HERO_IMAGE } from '../utils/restaurantTheme';
 import { CulinaryImage } from './CulinaryImage';
 
@@ -23,10 +24,17 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
   onOpenQr,
 }) => {
   const { t, pickField } = useLanguage();
+  const [logoFailed, setLogoFailed] = useState(false);
   const loungeTheme = isTiptopLoungeTheme(restaurant);
   const primary = restaurant.primaryColor || '#DC2626';
   const secondary = restaurant.secondaryColor || '#F97316';
   const heroSrc = restaurant.heroImage || (loungeTheme ? TIPTOP_DEFAULT_HERO_IMAGE : '');
+  const logoUrl = restaurant.logoUrl || '';
+  const showLogoImage = Boolean(logoUrl && !logoFailed);
+
+  useEffect(() => {
+    setLogoFailed(false);
+  }, [restaurant.id, restaurant.logoUrl]);
 
   return (
     <section
@@ -67,36 +75,64 @@ export const HeroSection: React.FC<HeroSectionProps> = ({
 
         <div className="relative z-10 mx-auto w-full max-w-7xl px-4 sm:px-6 lg:px-8 py-16 sm:py-24">
           <div className="max-w-2xl">
-            {restaurant.logoUrl && (
-              <div className="mb-5">
+            <div className="mb-5 flex items-center gap-3">
+              {showLogoImage ? (
                 <img
-                  src={restaurant.logoUrl}
+                  src={logoUrl}
                   alt={restaurant.name}
                   width={64}
                   height={64}
+                  loading="eager"
                   decoding="async"
                   fetchPriority="high"
-                  referrerPolicy={restaurant.logoUrl.startsWith('http') ? 'no-referrer' : undefined}
+                  referrerPolicy={logoUrl.startsWith('http') ? 'no-referrer' : undefined}
                   onError={(e) => {
                     const img = e.currentTarget;
                     if (
-                      restaurant.logoUrl?.startsWith('http') &&
+                      shouldTryLocalImageMirror(logoUrl) &&
                       !img.dataset.mirrorTried
                     ) {
                       img.dataset.mirrorTried = '1';
-                      img.src = `/api/cached-image?url=${encodeURIComponent(restaurant.logoUrl)}`;
+                      img.src = `/api/cached-image?url=${encodeURIComponent(logoUrl)}`;
                       return;
                     }
-                    img.style.display = 'none';
+                    setLogoFailed(true);
                   }}
                   className={
                     loungeTheme
-                      ? 'h-14 w-14 sm:h-16 sm:w-16 rounded-xl object-cover border border-[#D6C5A2]/50 bg-[#1C2E27] shadow-lg'
-                      : 'h-14 w-14 sm:h-16 sm:w-16 rounded-xl object-cover border border-zinc-700 bg-zinc-900 shadow-lg'
+                      ? 'h-14 w-14 sm:h-16 sm:w-16 rounded-xl object-cover border border-[#D6C5A2]/50 bg-[#1C2E27] shadow-lg shrink-0'
+                      : 'h-14 w-14 sm:h-16 sm:w-16 rounded-xl object-cover border border-zinc-700 bg-zinc-900 shadow-lg shrink-0'
                   }
                 />
-              </div>
-            )}
+              ) : (
+                <div
+                  aria-hidden="true"
+                  style={loungeTheme ? undefined : { borderColor: `${primary}66` }}
+                  className={
+                    loungeTheme
+                      ? 'h-14 w-14 sm:h-16 sm:w-16 rounded-xl border border-[#D6C5A2]/50 bg-[#1C2E27] text-[#D6C5A2] shadow-lg shrink-0 flex items-center justify-center font-display text-xl font-bold tracking-wide'
+                      : 'h-14 w-14 sm:h-16 sm:w-16 rounded-xl border bg-zinc-900/90 text-white shadow-lg shrink-0 flex items-center justify-center font-display text-xl font-bold tracking-wide'
+                  }
+                >
+                  {getRestaurantMonogram(restaurant.name)}
+                </div>
+              )}
+
+              {isInitialLoading && dishCount === 0 && (
+                <span
+                  role="status"
+                  aria-live="polite"
+                  className={
+                    loungeTheme
+                      ? 'inline-flex items-center gap-1.5 rounded-lg bg-[#1C2E27]/85 border border-[#D6C5A2]/35 px-2.5 py-1 text-xs font-medium text-[#F0E5D0]'
+                      : 'inline-flex items-center gap-1.5 rounded-lg bg-zinc-900/85 border border-zinc-700/80 px-2.5 py-1 text-xs font-medium text-zinc-200'
+                  }
+                >
+                  <RefreshCw className="w-3.5 h-3.5 animate-spin shrink-0" aria-hidden="true" />
+                  <span>{t.menu.loadingMenu}</span>
+                </span>
+              )}
+            </div>
 
             <p
               style={loungeTheme ? undefined : { color: secondary }}

@@ -424,9 +424,20 @@ export async function fetchSupabaseRestaurantCatalogBySlug(
   ]);
 
   if (restRes.error) throw restRes.error;
-  if (!restRes.data) return null;
+  let restaurantRow = restRes.data as DbRestaurantRow | null;
+  if (!restaurantRow && normalizedSlug.toLowerCase() !== normalizedSlug) {
+    const escapedSlug = normalizedSlug.toLowerCase().replace(/[\\%_]/g, '\\$&');
+    const ciRes = await supabase
+      .from('restaurants')
+      .select(RESTAURANT_COLUMNS)
+      .ilike('slug', escapedSlug)
+      .maybeSingle();
+    if (ciRes.error) throw ciRes.error;
+    restaurantRow = ciRes.data as DbRestaurantRow | null;
+  }
+  if (!restaurantRow) return null;
 
-  const restaurant = mapRowToRestaurant(restRes.data as DbRestaurantRow);
+  const restaurant = mapRowToRestaurant(restaurantRow);
   let catRes = optimisticCatRes;
   let itemRes = optimisticItemRes;
 

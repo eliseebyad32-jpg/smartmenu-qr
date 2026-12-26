@@ -174,17 +174,25 @@ registerRoute(
       request,
       clientId: fetchEvent?.clientId,
     } as SwFetchEvent);
-    const cache = await swSelf.caches.open(cacheName);
-    const cached = await cache.match(request);
-    if (cached) {
-      return cached;
-    }
+    try {
+      const cache = await swSelf.caches.open(cacheName);
+      const cached = await cache.match(request);
+      if (cached) {
+        return cached;
+      }
 
-    const networkResponse = await fetch(request);
-    if (networkResponse.ok || networkResponse.type === 'opaque') {
-      await cache.put(request, networkResponse.clone());
+      const networkResponse = await fetch(request);
+      if (networkResponse.ok || networkResponse.type === 'opaque') {
+        try {
+          await cache.put(request, networkResponse.clone());
+        } catch {
+          // Ignore Safari iOS quota/private-mode cache write errors
+        }
+      }
+      return networkResponse;
+    } catch {
+      return fetch(request);
     }
-    return networkResponse;
   }
 );
 

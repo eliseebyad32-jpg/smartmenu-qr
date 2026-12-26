@@ -101,6 +101,11 @@ import {
 } from './utils/customerOrderStorage';
 import { getScopedCategoriesForRestaurant } from './utils/menuCategories';
 import {
+  getRestaurantMonogram,
+  isLocalNetworkHost,
+  shouldTryLocalImageMirror,
+} from './utils/mobileCompat';
+import {
   buildTiptopInitialShellRestaurant,
   isOrderMessagingEnabled,
   isTiptopLoungeTheme,
@@ -239,18 +244,7 @@ function getInitialRestaurantSlug(): string | null {
 function shouldProbeLocalServer(): boolean {
   if (typeof window === 'undefined') return false;
   if (isConnectWelcomeUrl() || !isSupabaseEnvConfigured()) return true;
-  const host = window.location.hostname.toLowerCase();
-  if (
-    host === 'localhost' ||
-    host === '127.0.0.1' ||
-    host === '::1' ||
-    host.endsWith('.local') ||
-    host.startsWith('192.168.') ||
-    host.startsWith('10.')
-  ) {
-    return true;
-  }
-  return /^172\.(?:1[6-9]|2\d|3[01])\./.test(host);
+  return isLocalNetworkHost();
 }
 
 function SmartMenuShell() {
@@ -416,7 +410,8 @@ function SmartMenuShell() {
 
       const urlSlug = getInitialRestaurantSlug();
       if (urlSlug) {
-        const matched = nextRestaurants.find((r) => r.slug === urlSlug);
+        const lowerSlug = urlSlug.toLowerCase();
+        const matched = nextRestaurants.find((r) => r.slug.toLowerCase() === lowerSlug);
         if (matched) {
           setActiveRestaurantId(matched.id);
         }
@@ -1173,7 +1168,7 @@ function SmartMenuShell() {
   const currentUrlSlug = getInitialRestaurantSlug();
   const activeRestaurant =
     activeView === 'customer' && currentUrlSlug
-      ? restaurants.find((r) => r.slug === currentUrlSlug) ?? null
+      ? restaurants.find((r) => r.slug.toLowerCase() === currentUrlSlug.toLowerCase()) ?? null
       : restaurants.find((r) => r.id === activeRestaurantId) ?? restaurants[0] ?? null;
 
   const isOnlineFirstVisitTiptopShell =
@@ -2695,8 +2690,8 @@ function SmartMenuShell() {
     <div
       className={
         isCustomerLoungeTheme
-          ? 'min-h-screen bg-[#D6C5A2] text-[#263D35] theme-tiptop-lounge flex flex-col'
-          : 'min-h-screen bg-[#09090B] text-zinc-100 flex flex-col'
+          ? 'min-h-[100dvh] bg-[#D6C5A2] text-[#263D35] theme-tiptop-lounge flex flex-col'
+          : 'min-h-[100dvh] bg-[#09090B] text-zinc-100 flex flex-col'
       }
     >
       <Navbar
@@ -2723,9 +2718,10 @@ function SmartMenuShell() {
                 referrerPolicy={activeRestaurant.logoUrl.startsWith('http') ? 'no-referrer' : undefined}
                 onError={(e) => {
                   const img = e.currentTarget;
-                  if (activeRestaurant.logoUrl?.startsWith('http') && !img.dataset.mirrorTried) {
+                  const logoUrl = activeRestaurant.logoUrl;
+                  if (logoUrl && shouldTryLocalImageMirror(logoUrl) && !img.dataset.mirrorTried) {
                     img.dataset.mirrorTried = '1';
-                    img.src = `/api/cached-image?url=${encodeURIComponent(activeRestaurant.logoUrl)}`;
+                    img.src = `/api/cached-image?url=${encodeURIComponent(logoUrl)}`;
                     return;
                   }
                   img.style.display = 'none';
@@ -2823,65 +2819,78 @@ function SmartMenuShell() {
           </Suspense>
         ) : !displayedCustomerRestaurant ? (
           isCloudBootstrapping ? (
-            <main className="flex-1" aria-busy="true">
-              <div
-                className={
-                  isCustomerLoungeTheme
-                    ? 'min-h-[420px] sm:min-h-[540px] bg-[#263D35] border-b border-[#71877D]/45 px-4 sm:px-6 lg:px-8 py-16 sm:py-24'
-                    : 'min-h-[420px] sm:min-h-[540px] bg-gradient-to-b from-[#141418] to-[#09090B] border-b border-zinc-800/80 px-4 sm:px-6 lg:px-8 py-16 sm:py-24'
-                }
-              >
-                <div className="mx-auto max-w-7xl space-y-4">
-                  <div
-                    className={`h-4 w-48 rounded ${
-                      isCustomerLoungeTheme ? 'bg-[#71877D]/40' : 'bg-zinc-800'
-                    }`}
-                  />
-                  <div
-                    className={`h-12 w-3/4 max-w-md rounded-lg ${
-                      isCustomerLoungeTheme ? 'bg-[#D6C5A2]/30' : 'bg-zinc-800'
-                    }`}
-                  />
-                  <div
-                    className={`h-5 w-2/3 max-w-lg rounded ${
-                      isCustomerLoungeTheme ? 'bg-[#D6C5A2]/20' : 'bg-zinc-800/80'
-                    }`}
-                  />
-                </div>
-              </div>
-              <div className="mx-auto max-w-7xl px-4 sm:px-6 lg:px-8 py-10 space-y-6">
-                <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-                  {[1, 2, 3, 4].map((idx) => (
-                    <div
-                      key={idx}
+            (() => {
+              const scopedBoot =
+                currentUrlSlug &&
+                initialVenueSnapshot?.restaurant &&
+                initialVenueSnapshot.restaurant.slug.toLowerCase() ===
+                  currentUrlSlug.toLowerCase()
+                  ? initialVenueSnapshot.restaurant
+                  : null;
+              return (
+                <main
+                  className="flex-1 flex flex-col items-center justify-center px-6 py-20 text-center"
+                  role="status"
+                  aria-live="polite"
+                  aria-busy="true"
+                >
+                  {scopedBoot?.logoUrl ? (
+                    <img
+                      src={scopedBoot.logoUrl}
+                      alt={scopedBoot.name}
+                      width={72}
+                      height={72}
+                      loading="eager"
+                      decoding="async"
+                      referrerPolicy={
+                        scopedBoot.logoUrl.startsWith('http') ? 'no-referrer' : undefined
+                      }
+                      onError={(e) => {
+                        e.currentTarget.style.display = 'none';
+                      }}
                       className={
                         isCustomerLoungeTheme
-                          ? 'flex items-center gap-4 rounded-2xl bg-[#F0E5D0] border border-[#71877D]/45 p-3.5'
-                          : 'flex items-center gap-4 rounded-2xl bg-[#141418] border border-zinc-800/80 p-3.5'
+                          ? 'w-18 h-18 rounded-2xl object-cover border border-[#263D35]/30 bg-[#1C2E27] shadow-lg mb-4'
+                          : 'w-18 h-18 rounded-2xl object-cover border border-zinc-700 bg-zinc-900 shadow-lg mb-4'
+                      }
+                    />
+                  ) : scopedBoot?.name ? (
+                    <div
+                      aria-hidden="true"
+                      className={
+                        isCustomerLoungeTheme
+                          ? 'w-16 h-16 rounded-2xl border border-[#263D35]/30 bg-[#1C2E27] text-[#D6C5A2] shadow-lg mb-4 flex items-center justify-center font-display text-2xl font-bold'
+                          : 'w-16 h-16 rounded-2xl border border-zinc-700 bg-zinc-900 text-white shadow-lg mb-4 flex items-center justify-center font-display text-2xl font-bold'
                       }
                     >
-                      <div
-                        className={`w-24 h-24 sm:w-28 sm:h-28 rounded-xl shrink-0 ${
-                          isCustomerLoungeTheme ? 'bg-[#E6D7B8]' : 'bg-zinc-800'
-                        }`}
-                      />
-                      <div className="flex-1 space-y-2.5">
-                        <div
-                          className={`h-4 w-2/3 rounded ${
-                            isCustomerLoungeTheme ? 'bg-[#263D35]/20' : 'bg-zinc-800'
-                          }`}
-                        />
-                        <div
-                          className={`h-3 w-full rounded ${
-                            isCustomerLoungeTheme ? 'bg-[#263D35]/10' : 'bg-zinc-800/70'
-                          }`}
-                        />
-                      </div>
+                      {getRestaurantMonogram(scopedBoot.name)}
                     </div>
-                  ))}
-                </div>
-              </div>
-            </main>
+                  ) : null}
+
+                  <p
+                    className={`font-display text-xl sm:text-2xl font-bold tracking-tight ${
+                      isCustomerLoungeTheme ? 'text-[#263D35]' : 'text-white'
+                    }`}
+                  >
+                    {scopedBoot?.name || 'SMARTMENU QR'}
+                  </p>
+
+                  <div
+                    className={`mt-4 inline-flex items-center gap-2 text-xs sm:text-sm font-medium ${
+                      isCustomerLoungeTheme ? 'text-[#3E2A1E]' : 'text-zinc-400'
+                    }`}
+                  >
+                    <RefreshCw
+                      className={`w-4 h-4 animate-spin shrink-0 ${
+                        isCustomerLoungeTheme ? 'text-[#263D35]' : 'text-orange-400'
+                      }`}
+                      aria-hidden="true"
+                    />
+                    <span>{t.menu.loadingMenu}</span>
+                  </div>
+                </main>
+              );
+            })()
           ) : cloudEmptyConfirmed ? (
             <main className="flex-1 flex items-center justify-center px-4 py-24">
               <div className="max-w-lg w-full rounded-2xl bg-[#141418] border border-zinc-800 p-8 text-center space-y-4">
@@ -3206,8 +3215,8 @@ function SmartMenuShell() {
           }
           className={
             isCustomerLoungeTheme
-              ? 'fixed bottom-4 end-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] border border-[#71877D]/60 text-[#F0E5D0] shadow-2xl transition cursor-pointer print:hidden'
-              : 'fixed bottom-4 end-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl text-white shadow-2xl hover:brightness-110 transition cursor-pointer print:hidden'
+              ? 'fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] end-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl bg-[#263D35] hover:bg-[#1D3029] border border-[#71877D]/60 text-[#F0E5D0] shadow-2xl transition cursor-pointer print:hidden'
+              : 'fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] end-4 z-40 inline-flex items-center gap-2.5 min-h-[48px] px-4 rounded-xl text-white shadow-2xl hover:brightness-110 transition cursor-pointer print:hidden'
           }
         >
           <ShoppingBag className="w-4 h-4 shrink-0" aria-hidden="true" />

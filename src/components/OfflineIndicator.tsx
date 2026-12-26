@@ -37,7 +37,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     return (
       <div
         role="alert"
-        className="fixed bottom-4 start-4 end-4 sm:end-auto sm:max-w-md z-50 rounded-xl bg-zinc-900 border border-red-500/70 p-4 text-xs text-zinc-100 shadow-2xl space-y-2.5 print:hidden"
+        className="fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] start-4 end-4 sm:end-auto sm:max-w-md z-50 rounded-xl bg-zinc-900 border border-red-500/70 p-4 text-xs text-zinc-100 shadow-2xl space-y-2.5 print:hidden"
       >
         <div className="flex items-start gap-2.5">
           <AlertTriangle className="w-4 h-4 text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
@@ -101,7 +101,7 @@ export const OfflineIndicator: React.FC<OfflineIndicatorProps> = ({
     <div
       role="status"
       aria-live="polite"
-      className={`fixed bottom-4 start-4 z-40 ${
+      className={`fixed bottom-[calc(1rem+env(safe-area-inset-bottom))] start-4 z-40 ${
         mustShowOnMobile ? 'flex' : 'hidden sm:flex'
       } items-center gap-2 max-w-[calc(100vw-11.5rem)] sm:max-w-md rounded-xl backdrop-blur-md border ${
         loungeTheme

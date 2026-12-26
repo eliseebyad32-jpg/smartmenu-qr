@@ -65,8 +65,8 @@ export const Navbar: React.FC<NavbarProps> = ({
     <header
       className={
         loungeTheme
-          ? 'sticky top-0 z-40 border-b border-[#71877D]/45 bg-[#263D35]/95 backdrop-blur-md'
-          : 'sticky top-0 z-40 border-b border-zinc-800/80 bg-[#09090B]/90 backdrop-blur-md'
+          ? 'sticky top-0 z-40 pt-[env(safe-area-inset-top)] border-b border-[#71877D]/45 bg-[#263D35]/95 backdrop-blur-md'
+          : 'sticky top-0 z-40 pt-[env(safe-area-inset-top)] border-b border-zinc-800/80 bg-[#09090B]/90 backdrop-blur-md'
       }
     >
       <div className="mx-auto flex h-14 sm:h-16 max-w-7xl items-center justify-between gap-2 sm:gap-6 px-3 sm:px-6 lg:px-8">
@@ -234,7 +234,7 @@ export const Navbar: React.FC<NavbarProps> = ({
                   <Globe className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                   <span>{t.languageSelector.title}</span>
                 </div>
-                <div className="max-h-[65vh] sm:max-h-80 overflow-y-auto py-1">
+                <div className="max-h-[65dvh] sm:max-h-80 overflow-y-auto sm-scroll-touch py-1">
                   {SUPPORTED_LANGUAGES.map((lang) => {
                     const isSelected = lang.code === language;
                     return (

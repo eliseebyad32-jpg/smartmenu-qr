@@ -51,7 +51,7 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
   override render() {
     if (this.state.hasError) {
       return (
-        <div className="min-h-screen bg-[#09090B] text-zinc-100 flex items-center justify-center px-4 py-12">
+        <div className="min-h-[100dvh] bg-[#09090B] text-zinc-100 flex items-center justify-center px-4 pt-[max(3rem,env(safe-area-inset-top))] pb-[max(3rem,env(safe-area-inset-bottom))]">
           <div className="w-full max-w-md rounded-2xl bg-[#141418] border border-zinc-800 p-6 sm:p-8 text-center shadow-2xl space-y-5">
             <div className="w-12 h-12 rounded-xl bg-orange-500/10 border border-orange-500/30 flex items-center justify-center mx-auto">
               <AlertTriangle className="w-6 h-6 text-orange-400" aria-hidden="true" />
@@ -64,11 +64,6 @@ export class ErrorBoundary extends React.Component<ErrorBoundaryProps, ErrorBoun
               <p className="text-sm text-zinc-300 leading-relaxed">
                 Une interruption temporaire est survenue lors de l’affichage. Vos menus locaux restent enregistrés.
               </p>
-              {this.state.errorMessage && (
-                <p className="text-[11px] font-mono text-zinc-500 break-words">
-                  {this.state.errorMessage}
-                </p>
-              )}
             </div>
 
             <div className="flex flex-col sm:flex-row gap-2.5 pt-1">

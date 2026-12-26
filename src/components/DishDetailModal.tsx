@@ -33,11 +33,16 @@ export const DishDetailModal: React.FC<DishDetailModalProps> = ({
 
   useEffect(() => {
     if (!dish) return;
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = 'hidden';
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') onClose();
     };
     window.addEventListener('keydown', handleKey);
-    return () => window.removeEventListener('keydown', handleKey);
+    return () => {
+      document.body.style.overflow = prevOverflow;
+      window.removeEventListener('keydown', handleKey);
+    };
   }, [dish, onClose]);
 
   if (!dish) return null;
@@ -74,8 +79,8 @@ export const DishDetailModal: React.FC<DishDetailModalProps> = ({
         onClick={(e) => e.stopPropagation()}
         className={
           loungeTheme
-            ? 'w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl bg-[#F0E5D0] border border-[#71877D]/55 overflow-hidden shadow-2xl max-h-[90vh] flex flex-col animate-modal-in'
-            : 'w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl bg-[#141418] border border-zinc-800 overflow-hidden shadow-2xl max-h-[90vh] flex flex-col animate-modal-in'
+            ? 'w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl bg-[#F0E5D0] border border-[#71877D]/55 overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col animate-modal-in pb-[env(safe-area-inset-bottom)] sm:pb-0'
+            : 'w-full sm:max-w-xl rounded-t-3xl sm:rounded-2xl bg-[#141418] border border-zinc-800 overflow-hidden shadow-2xl max-h-[90dvh] flex flex-col animate-modal-in pb-[env(safe-area-inset-bottom)] sm:pb-0'
         }
       >
         <div
@@ -217,8 +222,8 @@ export const DishDetailModal: React.FC<DishDetailModalProps> = ({
                 placeholder={t.menu.itemNotePlaceholder}
                 className={
                   loungeTheme
-                    ? 'w-full min-h-[42px] px-3.5 rounded-xl bg-[#E6D7B8] border border-[#71877D]/55 text-sm text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
-                    : 'w-full min-h-[42px] px-3.5 rounded-xl bg-zinc-900 border border-zinc-800 text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
+                    ? 'w-full min-h-[42px] px-3.5 rounded-xl bg-[#E6D7B8] border border-[#71877D]/55 text-base sm:text-sm text-[#263D35] placeholder:text-[#543D2E]/75 focus:outline-none focus:border-[#263D35]'
+                    : 'w-full min-h-[42px] px-3.5 rounded-xl bg-zinc-900 border border-zinc-800 text-base sm:text-sm text-white placeholder:text-zinc-500 focus:outline-none focus:border-orange-500'
                 }
               />
             </div>
